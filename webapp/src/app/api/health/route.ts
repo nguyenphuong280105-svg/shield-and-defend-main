@@ -1,0 +1,74 @@
+import { NextRequest, NextResponse } from "next/server";
+import { validateBackendUrl } from "@/lib/validation";
+
+const PING_TIMEOUT_MS = 4000;
+
+async function checkTarget(baseUrl: string | undefined, mockMode: boolean) {
+  const checkedAt = new Date().toISOString();
+  if (mockMode) {
+    return NextResponse.json({
+      connected: false,
+      mockMode: true,
+      checkedAt,
+    });
+  }
+
+  const candidate = baseUrl?.trim() || process.env.FASTAPI_BASE_URL || "";
+  const validated = validateBackendUrl(candidate);
+  if (!validated.valid || !validated.normalized) {
+    return NextResponse.json(
+      {
+        connected: false,
+        mockMode: false,
+        error: validated.error ?? "URL máy chủ chưa được cấu hình.",
+        checkedAt,
+      },
+      { status: 400 }
+    );
+  }
+
+  try {
+    const response = await fetch(`${validated.normalized}/docs`, {
+      method: "GET",
+      signal: AbortSignal.timeout(PING_TIMEOUT_MS),
+      cache: "no-store",
+    });
+    const connected = response.status >= 200 && response.status < 500;
+    return NextResponse.json({
+      connected,
+      mockMode: false,
+      statusCode: response.status,
+      checkedAt,
+    });
+  } catch {
+    return NextResponse.json({
+      connected: false,
+      mockMode: false,
+      checkedAt,
+    });
+  }
+}
+
+export async function GET() {
+  const hasEnvUrl = Boolean(process.env.FASTAPI_BASE_URL?.trim());
+  return checkTarget(
+    process.env.FASTAPI_BASE_URL,
+    !hasEnvUrl
+  );
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const body = (await request.json()) as {
+      baseUrl?: string;
+      mockMode?: boolean;
+    };
+    const mockMode = body.mockMode !== false;
+    return checkTarget(body.baseUrl, mockMode);
+  } catch {
+    return NextResponse.json(
+      { connected: false, error: "Dữ liệu kiểm tra kết nối không hợp lệ." },
+      { status: 400 }
+    );
+  }
+}
