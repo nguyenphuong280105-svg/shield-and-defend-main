@@ -16,7 +16,10 @@ import { POST as shieldPost } from "@/app/api/shield/protect/route";
 import { POST as defendPost } from "@/app/api/defend/verify/route";
 import { POST as registerPost } from "@/app/api/auth/register/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
-import { GET as adminGet } from "@/app/api/admin/overview/route";
+import {
+  GET as adminGet,
+  PATCH as adminPatch,
+} from "@/app/api/admin/overview/route";
 import { DELETE as privacyDelete } from "@/app/api/privacy/data/route";
 import { resetRateLimitsForTest } from "@/lib/rate-limit";
 
@@ -248,9 +251,21 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     const adminRes = await adminGet(adminReq);
     expect(adminRes.status).toBe(200);
     const adminJson = (await adminRes.json()) as {
-      users: Array<{ email: string; role: string }>;
+      users: Array<{ id: string; email: string; role: string }>;
     };
     expect(adminJson.users.length).toBe(2);
+
+    // Admin cannot self-demote
+    const selfDemoteReq = new NextRequest("http://localhost/api/admin/overview", {
+      method: "PATCH",
+      body: JSON.stringify({
+        userId: adminJson.users[0].id,
+        role: "user",
+      }),
+    });
+    selfDemoteReq.cookies.set("ds_session", adminCookie!);
+    const selfDemoteRes = await adminPatch(selfDemoteReq);
+    expect(selfDemoteRes.status).toBe(400);
 
     // Login check
     const loginRes = await loginPost(

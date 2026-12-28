@@ -68,6 +68,13 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: "Vai trò không hợp lệ." }, { status: 400 });
   }
 
+  if (parsed.data.userId === auth.user.id && parsed.data.role !== "admin") {
+    return NextResponse.json(
+      { error: "Không thể tự hạ quyền Quản trị của chính mình." },
+      { status: 400 }
+    );
+  }
+
   const updated = updateUserRole(parsed.data.userId, parsed.data.role);
   if (!updated.ok) {
     return NextResponse.json({ error: updated.error }, { status: 404 });
