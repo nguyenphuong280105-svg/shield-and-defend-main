@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   CheckCheck,
   CheckCircle2,
+  FileDown,
   FlaskConical,
   Hash,
   HelpCircle,
@@ -16,6 +17,7 @@ import {
   VideoOff,
   Waves,
 } from "lucide-react";
+import { exportSessionPdfReport } from "@/lib/pdf-report";
 import {
   formatDateTime,
   formatPercent,
@@ -390,14 +392,55 @@ function VerificationBody({
 
       {result.hashId && <HashIdCard hashId={result.hashId} />}
 
-      <button
-        type="button"
-        onClick={onBack}
-        className="flex h-[50px] w-full items-center justify-center gap-2 rounded-xl border border-[#CFC3AE] bg-white px-5 text-[14.5px] font-semibold text-[#1D2930] transition-colors hover:bg-[#F0E9DC]"
-      >
-        <CheckCheck className="h-[18px] w-[18px]" aria-hidden="true" />
-        <span>Hoàn tất</span>
-      </button>
+      {/* Explainability Breakdown */}
+      <div className="paper-card p-4 space-y-2">
+        <div className="text-[13.5px] font-bold text-[var(--text-primary)]">
+          Giải thích quyết định chi tiết
+        </div>
+        <ul className="space-y-1.5 text-[12.5px] text-[var(--text-secondary)]">
+          <li>
+            • <strong>Nhịp sống rPPG:</strong>{" "}
+            {result.rppgScore == null
+              ? "Chưa đo được (video quá ngắn, lỗi máy chủ hoặc đang mô phỏng)."
+              : result.rppgScore >= 0.45
+              ? `Đạt ngưỡng (${result.rppgMethod ?? "POS/CHROM"} đo ${result.measuredBpm?.toFixed(1) ?? "--"} BPM, SNR ${result.rppgSnrDb?.toFixed(1) ?? "--"} dB).`
+              : `Không đạt ngưỡng (SNR ${result.rppgSnrDb?.toFixed(1) ?? "--"} dB — thiếu tín hiệu mạch máu).`}
+          </li>
+          <li>
+            • <strong>Khẩu hình &amp; Giọng đọc:</strong>{" "}
+            {result.avSyncScore == null
+              ? "Chưa đo được luồng âm thanh."
+              : result.spokenDigitsMatch === false
+              ? `Không khớp số đọc (${result.recognizedTranscript ?? "âm lượng nhỏ"}).`
+              : `Tương quan khẩu hình ${(result.avSyncScore * 100).toFixed(0)}% (${result.recognizedTranscript ?? "đạt"}).`}
+          </li>
+          <li>
+            • <strong>Thiết bị camera:</strong>{" "}
+            {result.isVirtualCam
+              ? "Cảnh báo phát hiện tên thiết bị thuộc nhóm camera ảo."
+              : "Không phát hiện dấu hiệu camera ảo từ trình duyệt."}
+          </li>
+        </ul>
+      </div>
+
+      <div className="flex flex-wrap gap-2.5">
+        <button
+          type="button"
+          onClick={() => exportSessionPdfReport({ verification: result })}
+          className="flex h-[50px] flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--primary-accent)] px-5 text-[14.5px] font-semibold text-white transition-colors hover:bg-[var(--primary-pressed)]"
+        >
+          <FileDown className="h-[18px] w-[18px]" aria-hidden="true" />
+          <span>Xuất báo cáo PDF</span>
+        </button>
+        <button
+          type="button"
+          onClick={onBack}
+          className="flex h-[50px] flex-1 items-center justify-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-5 text-[14.5px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-sunken)]"
+        >
+          <CheckCheck className="h-[18px] w-[18px]" aria-hidden="true" />
+          <span>Hoàn tất</span>
+        </button>
+      </div>
     </div>
   );
 }
@@ -527,14 +570,24 @@ function ShieldBody({
 
       {result.hashId && <HashIdCard hashId={result.hashId} />}
 
-      <button
-        type="button"
-        onClick={onBack}
-        className="flex h-[50px] w-full items-center justify-center gap-2 rounded-xl border border-[#CFC3AE] bg-white px-5 text-[14.5px] font-semibold text-[#1D2930] transition-colors hover:bg-[#F0E9DC]"
-      >
-        <CheckCheck className="h-[18px] w-[18px]" aria-hidden="true" />
-        <span>Hoàn tất</span>
-      </button>
+      <div className="flex flex-wrap gap-2.5">
+        <button
+          type="button"
+          onClick={() => exportSessionPdfReport({ shield: result })}
+          className="flex h-[50px] flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--primary-accent)] px-5 text-[14.5px] font-semibold text-white transition-colors hover:bg-[var(--primary-pressed)]"
+        >
+          <FileDown className="h-[18px] w-[18px]" aria-hidden="true" />
+          <span>Xuất báo cáo PDF</span>
+        </button>
+        <button
+          type="button"
+          onClick={onBack}
+          className="flex h-[50px] flex-1 items-center justify-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-5 text-[14.5px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-sunken)]"
+        >
+          <CheckCheck className="h-[18px] w-[18px]" aria-hidden="true" />
+          <span>Hoàn tất</span>
+        </button>
+      </div>
     </div>
   );
 }

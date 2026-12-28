@@ -11,12 +11,15 @@ import React, {
 import type {
   ApiConfig,
   AuditLogItem,
+  AuthUser,
   VerificationResult,
 } from "./types";
 
 const BASE_URL_KEY = "api_base_url_v1";
 const MOCK_MODE_KEY = "api_mock_mode_v1";
-const MAX_IMAGE_CACHE = 24;
+const THEME_KEY = "ds_theme_v1";
+const ONBOARDING_KEY = "ds_onboarding_seen_v1";
+const MAX_IMAGE_CACHE = 48;
 
 const DEFAULT_CONFIG: ApiConfig = {
   baseUrl: "http://127.0.0.1:8000",
@@ -60,6 +63,8 @@ export interface ChainVerifyReport {
   checkedAt: string;
 }
 
+export type ThemeMode = "light" | "dark";
+
 interface AppStoreContextValue {
   isLoaded: boolean;
   items: AuditLogItem[];
@@ -70,6 +75,13 @@ interface AppStoreContextValue {
   config: ApiConfig;
   connection: { checking: boolean; connected: boolean };
   toast: ToastMessage | null;
+  theme: ThemeMode;
+  toggleTheme: () => void;
+  user: AuthUser | null;
+  refreshUser: () => Promise<void>;
+  onboardingOpen: boolean;
+  openOnboarding: () => void;
+  closeOnboarding: () => void;
   showToast: (text: string, tone?: ToastMessage["tone"]) => void;
   dismissToast: () => void;
   refreshAudit: () => Promise<void>;
@@ -90,6 +102,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     connected: false,
   });
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [theme, setTheme] = useState<ThemeMode>("light");
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
 
   const showToast = useCallback(
     (text: string, tone: ToastMessage["tone"] = "info") => {
@@ -105,6 +120,48 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     const timer = setTimeout(() => setToast(null), 4000);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  const applyThemeToDom = useCallback((mode: ThemeMode) => {
+    if (typeof document === "undefined") return;
+    document.documentElement.classList.toggle("dark", mode === "dark");
+  }, []);
+
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next: ThemeMode = prev === "light" ? "dark" : "light";
+      applyThemeToDom(next);
+      try {
+        window.localStorage.setItem(THEME_KEY, next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [applyThemeToDom]);
+
+  const openOnboarding = useCallback(() => setOnboardingOpen(true), []);
+  const closeOnboarding = useCallback(() => {
+    setOnboardingOpen(false);
+    try {
+      window.localStorage.setItem(ONBOARDING_KEY, "true");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refreshUser = useCallback(async () => {
+    try {
+      const res = await fetch("/api/auth/me", { cache: "no-store" });
+      if (!res.ok) {
+        setUser(null);
+        return;
+      }
+      const data = (await res.json()) as { user?: AuthUser | null };
+      setUser(data.user ?? null);
+    } catch {
+      setUser(null);
+    }
+  }, []);
 
   const refreshAudit = useCallback(async () => {
     try {
@@ -131,7 +188,11 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     clearSessionImages();
     try {
       const res = await fetch("/api/privacy/data", { method: "DELETE" });
-      const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+      };
       if (!res.ok) {
         return {
           ok: false,
@@ -181,6 +242,16 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let loadedConfig = DEFAULT_CONFIG;
     try {
+      const savedTheme = window.localStorage.getItem(THEME_KEY);
+      const initialTheme: ThemeMode = savedTheme === "dark" ? "dark" : "light";
+      setTheme(initialTheme);
+      applyThemeToDom(initialTheme);
+
+      const seenOnboarding = window.localStorage.getItem(ONBOARDING_KEY);
+      if (!seenOnboarding) {
+        setOnboardingOpen(true);
+      }
+
       const savedUrl = window.localStorage.getItem(BASE_URL_KEY);
       const savedMock = window.localStorage.getItem(MOCK_MODE_KEY);
       loadedConfig = {
@@ -191,7 +262,6 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         mockMode: savedMock !== null ? savedMock === "true" : false,
       };
       setConfig(loadedConfig);
-      // Remove legacy client-side audit log if present
       window.localStorage.removeItem("audit_log_v1");
     } catch {
       // ignore storage errors
@@ -199,11 +269,12 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
     void Promise.all([
       refreshAudit(),
+      refreshUser(),
       checkHealth(loadedConfig, false),
     ]).finally(() => {
       setIsLoaded(true);
     });
-  }, [checkHealth, refreshAudit]);
+  }, [applyThemeToDom, checkHealth, refreshAudit, refreshUser]);
 
   useEffect(() => {
     if (!isLoaded) return;
@@ -256,6 +327,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       config,
       connection,
       toast,
+      theme,
+      toggleTheme,
+      user,
+      refreshUser,
+      onboardingOpen,
+      openOnboarding,
+      closeOnboarding,
       showToast,
       dismissToast,
       refreshAudit,
@@ -270,6 +348,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     config,
     connection,
     toast,
+    theme,
+    toggleTheme,
+    user,
+    refreshUser,
+    onboardingOpen,
+    openOnboarding,
+    closeOnboarding,
     showToast,
     dismissToast,
     refreshAudit,

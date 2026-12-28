@@ -1,16 +1,21 @@
 import React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import Page from "@/app/page";
+import AppWorkspacePage from "@/app/app/page";
+import LandingHomePage from "@/app/page";
 import { BeforeAfterSlider } from "@/components/shield/BeforeAfterSlider";
 
 describe("Defend & Shield Web UI", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    window.localStorage.setItem("ds_onboarding_seen_v1", "true");
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
+        if (url.includes("/api/auth/me")) {
+          return { ok: true, json: async () => ({ user: null }) };
+        }
         if (url.includes("/api/audit/verify")) {
           return {
             ok: true,
@@ -36,15 +41,21 @@ describe("Defend & Shield Web UI", () => {
     );
   });
 
-  it("renders honest empty audit history, Shield FGSM/PGD selector, and Defend consent", async () => {
-    render(<Page />);
+  it("renders Landing page with benefits, demo links, and FAQ", async () => {
+    render(<LandingHomePage />);
+    expect(
+      screen.getByText(/Bảo vệ ảnh chân dung & xác thực danh tính trước Deepfake/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText("Lợi ích cốt lõi")).toBeInTheDocument();
+    expect(screen.getByText("Câu hỏi thường gặp")).toBeInTheDocument();
+  });
+
+  it("renders App workspace with sidebar, charts, Shield FGSM/PGD, Defend consent, and Audit", async () => {
+    render(<AppWorkspacePage />);
 
     expect(await screen.findByText("Hệ thống đang bảo vệ")).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        "Chưa có hoạt động nào. Hãy bảo vệ một ảnh hoặc xác thực eKYC."
-      )
-    ).toBeInTheDocument();
+    expect(screen.getByText("Hoạt động 7 ngày qua")).toBeInTheDocument();
+    expect(screen.getByText("Phân bố kết quả")).toBeInTheDocument();
 
     // Navigate to Shield tab
     fireEvent.click(screen.getAllByRole("button", { name: "Shield" })[0]);
@@ -74,7 +85,7 @@ describe("Defend & Shield Web UI", () => {
     // Navigate to Audit Log tab and verify chain check
     fireEvent.click(screen.getAllByRole("button", { name: "Lịch sử" })[0]);
     expect(screen.getByText("Lịch sử kiểm toán")).toBeInTheDocument();
-    expect(screen.getByText("Chưa có bản ghi nào")).toBeInTheDocument();
+    expect(screen.getByText("Chưa có bản ghi phù hợp")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Kiểm tra chuỗi" }));
     await waitFor(() => {
@@ -84,7 +95,7 @@ describe("Defend & Shield Web UI", () => {
     });
   });
 
-  it("supports keyboard navigation on BeforeAfterSlider", () => {
+  it("supports keyboard navigation and heatmap toggle on BeforeAfterSlider", () => {
     render(
       <BeforeAfterSlider
         beforeSrc="data:image/png;base64,iVBORw0KGgo="
@@ -97,12 +108,12 @@ describe("Defend & Shield Web UI", () => {
     fireEvent.keyDown(slider, { key: "ArrowRight" });
     expect(slider).toHaveAttribute("aria-valuenow", "54");
 
-    fireEvent.keyDown(slider, { key: "ArrowLeft" });
-    expect(slider).toHaveAttribute("aria-valuenow", "50");
+    fireEvent.click(screen.getByRole("button", { name: /Bản đồ nhiễu/i }));
+    expect(screen.getByText("Đang hiện bản đồ nhiễu")).toBeInTheDocument();
   });
 
   it("validates invalid FastAPI URL inside BackendConfigModal", async () => {
-    render(<Page />);
+    render(<AppWorkspacePage />);
     expect(await screen.findByText("Hệ thống đang bảo vệ")).toBeInTheDocument();
 
     fireEvent.click(

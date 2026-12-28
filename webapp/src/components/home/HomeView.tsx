@@ -15,7 +15,16 @@ import { formatRelativeTime } from "@/lib/formatters";
 import { useAppStore } from "@/lib/store";
 import { getVerdictLabel, type TabId } from "@/lib/types";
 import { AuditTile } from "@/components/audit/AuditTile";
-import { SectionTitle, StatusBadge } from "@/components/ui/Primitives";
+import {
+  ActivityTimelineChart,
+  VerdictDistributionChart,
+} from "@/components/ui/Charts";
+import {
+  EmptyState,
+  LoadingSkeleton,
+  SectionTitle,
+  StatusBadge,
+} from "@/components/ui/Primitives";
 
 export function HomeView({
   onNavigate,
@@ -24,6 +33,7 @@ export function HomeView({
 }) {
   const {
     isLoaded,
+    items,
     protectedCount,
     verifiedCount,
     latestVerification,
@@ -232,6 +242,37 @@ export function HomeView({
         </section>
       </div>
 
+      {/* Charts: Timeline & Distribution */}
+      <section aria-label="Biểu đồ thống kê theo thời gian" className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="paper-card p-5 lg:col-span-7">
+          <SectionTitle
+            title="Hoạt động 7 ngày qua"
+            subtitle="Số ảnh đã bảo vệ và kết quả xác thực theo ngày"
+          />
+          <div className="mt-4">
+            {!isLoaded ? (
+              <LoadingSkeleton rows={2} />
+            ) : (
+              <ActivityTimelineChart items={items} />
+            )}
+          </div>
+        </div>
+
+        <div className="paper-card p-5 lg:col-span-5">
+          <SectionTitle
+            title="Phân bố kết quả"
+            subtitle="Tổng hợp toàn bộ phiên trên máy chủ"
+          />
+          <div className="mt-4">
+            {!isLoaded ? (
+              <LoadingSkeleton rows={2} />
+            ) : (
+              <VerdictDistributionChart items={items} />
+            )}
+          </div>
+        </div>
+      </section>
+
       {/* Recent Activity */}
       <section aria-label="Hoạt động gần đây">
         <SectionTitle
@@ -256,9 +297,11 @@ export function HomeView({
               <div className="h-14 animate-pulse rounded-xl bg-[#E6DDCD]/50" />
             </div>
           ) : recentItems.length === 0 ? (
-            <div className="paper-card p-5 text-[13.5px] leading-relaxed text-[#4A5860]">
-              Chưa có hoạt động nào. Hãy bảo vệ một ảnh hoặc xác thực eKYC.
-            </div>
+            <EmptyState
+              icon={<Shield className="h-7 w-7" aria-hidden="true" />}
+              title="Chưa có hoạt động nào"
+              description="Hãy bảo vệ một ảnh ở Shield hoặc xác thực danh tính ở Defend để bắt đầu ghi nhật ký."
+            />
           ) : (
             <div className="paper-card divide-y divide-[#E6DDCD] px-3 py-1">
               {recentItems.map((item) => (

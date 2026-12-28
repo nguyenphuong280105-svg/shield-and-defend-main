@@ -69,23 +69,23 @@ export function BackendConfigModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md rounded-t-[20px] border border-[#E6DDCD] bg-[#FFFCF5] p-6 shadow-2xl sm:rounded-[20px]">
-        <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-[#E6DDCD] sm:hidden" />
+      <div className="w-full max-w-md rounded-t-[20px] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-6 shadow-2xl sm:rounded-[20px]">
+        <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-[var(--border-subtle)] sm:hidden" />
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2
               id="backend-config-title"
-              className="text-[18px] font-bold text-[#1D2930]"
+              className="text-[18px] font-bold text-[var(--text-primary)]"
             >
               Cấu hình máy chủ FastAPI
             </h2>
-            <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#4A5860]">
+            <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
               Nhập địa chỉ backend FastAPI (ví dụ{" "}
-              <code className="font-mono-code text-[12px] text-[#175A6B]">
-                http://localhost:8000
+              <code className="font-mono-code text-[12px] text-[var(--primary-accent)]">
+                http://127.0.0.1:8000
               </code>{" "}
               hoặc IP LAN{" "}
-              <code className="font-mono-code text-[12px] text-[#175A6B]">
+              <code className="font-mono-code text-[12px] text-[var(--primary-accent)]">
                 http://192.168.1.20:8000
               </code>
               ). Yêu cầu kiểm tra được thực hiện qua máy chủ web.
@@ -95,7 +95,7 @@ export function BackendConfigModal({
             type="button"
             onClick={onClose}
             aria-label="Đóng cấu hình"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#4A5860] hover:bg-[#F0E9DC] hover:text-[#1D2930]"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-sunken)] hover:text-[var(--text-primary)]"
           >
             <X className="h-5 w-5" />
           </button>

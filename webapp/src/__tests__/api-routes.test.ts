@@ -14,6 +14,9 @@ import { GET as auditVerifyGet } from "@/app/api/audit/verify/route";
 import { POST as healthPost } from "@/app/api/health/route";
 import { POST as shieldPost } from "@/app/api/shield/protect/route";
 import { POST as defendPost } from "@/app/api/defend/verify/route";
+import { POST as registerPost } from "@/app/api/auth/register/route";
+import { POST as loginPost } from "@/app/api/auth/login/route";
+import { GET as adminGet } from "@/app/api/admin/overview/route";
 import { resetRateLimitsForTest } from "@/lib/rate-limit";
 
 function createTestPngFile(name = "face.png"): File {
@@ -175,5 +178,62 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     );
     const tamperedJson = (await tamperedRes.json()) as { valid: boolean };
     expect(tamperedJson.valid).toBe(false);
+  });
+
+  it("supports register, login, and enforces RBAC on /api/admin/overview", async () => {
+    const adminReg = await registerPost(
+      new NextRequest("http://localhost/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "admin@test.vn",
+          password: "password123",
+          displayName: "Admin One",
+        }),
+      })
+    );
+    expect(adminReg.status).toBe(201);
+    const adminCookie = adminReg.cookies.get("ds_session")?.value;
+    expect(adminCookie).toBeTruthy();
+
+    const userReg = await registerPost(
+      new NextRequest("http://localhost/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "user@test.vn",
+          password: "password123",
+          displayName: "Normal User",
+        }),
+      })
+    );
+    expect(userReg.status).toBe(201);
+    const userCookie = userReg.cookies.get("ds_session")?.value;
+
+    // Normal user gets 403 on admin endpoint
+    const userAdminReq = new NextRequest("http://localhost/api/admin/overview");
+    userAdminReq.cookies.set("ds_session", userCookie!);
+    const userAdminRes = await adminGet(userAdminReq);
+    expect(userAdminRes.status).toBe(403);
+
+    // Admin gets 200 with user list
+    const adminReq = new NextRequest("http://localhost/api/admin/overview");
+    adminReq.cookies.set("ds_session", adminCookie!);
+    const adminRes = await adminGet(adminReq);
+    expect(adminRes.status).toBe(200);
+    const adminJson = (await adminRes.json()) as {
+      users: Array<{ email: string; role: string }>;
+    };
+    expect(adminJson.users.length).toBe(2);
+
+    // Login check
+    const loginRes = await loginPost(
+      new NextRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "user@test.vn",
+          password: "password123",
+        }),
+      })
+    );
+    expect(loginRes.status).toBe(200);
   });
 });

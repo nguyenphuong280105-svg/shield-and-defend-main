@@ -1,18 +1,21 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import JSZip from "jszip";
 import {
   AlertCircle,
-  ArrowLeftRight,
   Camera,
+  CheckCircle2,
   Download,
   EyeOff,
+  FileArchive,
   FlaskConical,
   Image as ImageIcon,
   ImagePlus,
   Lightbulb,
   Loader2,
   Sparkles,
+  Trash2,
   X,
   Zap,
 } from "lucide-react";
@@ -27,6 +30,16 @@ const EPSILON_PRESETS = [
   { label: "Trung bình", value: 0.03 },
   { label: "Cao", value: 0.05 },
 ] as const;
+
+interface BatchItem {
+  id: string;
+  name: string;
+  file: File;
+  previewUrl: string;
+  status: "pending" | "processing" | "done" | "error";
+  result?: ShieldResult;
+  error?: string;
+}
 
 async function normalizeUploadFile(file: File): Promise<{
   uploadFile: File;
@@ -84,119 +97,206 @@ export function ShieldView() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
 
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [originalPreviewUrl, setOriginalPreviewUrl] = useState<string | null>(
-    null
-  );
+  const [queue, setQueue] = useState<BatchItem[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
   const [epsilon, setEpsilon] = useState<number>(0.03);
   const [method, setMethod] = useState<ShieldMethod>("FGSM");
   const [processing, setProcessing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [result, setResult] = useState<ShieldResult | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
+  const [zipping, setZipping] = useState(false);
 
-  const handleFileSelected = useCallback(async (file: File) => {
-    setErrorMessage(null);
-    if (!file.type.startsWith("image/")) {
-      setErrorMessage("Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WebP).");
-      return;
-    }
-    if (file.size > 15 * 1024 * 1024) {
-      setErrorMessage("Kích thước ảnh tối đa là 15 MB.");
-      return;
-    }
+  const handleFilesSelected = useCallback(
+    async (files: FileList | File[]) => {
+      setErrorMessage(null);
+      const list = Array.from(files);
+      const added: BatchItem[] = [];
 
-    try {
-      const { uploadFile, previewUrl } = await normalizeUploadFile(file);
-      setSelectedFile(uploadFile);
-      setOriginalPreviewUrl(previewUrl);
-      setResult(null);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Không thể đọc tệp ảnh.";
-      setErrorMessage(msg);
-    }
-  }, []);
+      for (const file of list) {
+        if (!file.type.startsWith("image/")) {
+          setErrorMessage(`Bỏ qua "${file.name}": không phải tệp hình ảnh.`);
+          continue;
+        }
+        if (file.size > 15 * 1024 * 1024) {
+          setErrorMessage(`Bỏ qua "${file.name}": vượt quá giới hạn 15 MB.`);
+          continue;
+        }
+        try {
+          const { uploadFile, previewUrl } = await normalizeUploadFile(file);
+          added.push({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            name: file.name || "portrait.png",
+            file: uploadFile,
+            previewUrl,
+            status: "pending",
+          });
+        } catch (err) {
+          setErrorMessage(
+            err instanceof Error ? err.message : `Không đọc được "${file.name}".`
+          );
+        }
+      }
 
-  const handleProtect = async () => {
-    if (!selectedFile || !originalPreviewUrl || processing) return;
+      if (added.length > 0) {
+        setQueue((prev) => [...prev, ...added].slice(0, 12));
+        setActiveId((prev) => prev ?? added[0].id);
+      }
+    },
+    []
+  );
+
+  const handleProtectAll = async () => {
+    if (queue.length === 0 || processing) return;
     setProcessing(true);
     setErrorMessage(null);
-    setResult(null);
 
-    try {
-      const formData = new FormData();
-      formData.append("image", selectedFile);
-      formData.append("epsilon", epsilon.toFixed(2));
-      formData.append("method", method);
-      formData.append("mockMode", String(config.mockMode));
-      if (!config.mockMode) {
-        formData.append("backendUrl", config.baseUrl);
-      }
-
-      const response = await fetch("/api/shield/protect", {
-        method: "POST",
-        body: formData,
-      });
-
-      const data = (await response.json()) as ShieldResult & { error?: string };
-      if (!response.ok) {
-        throw new Error(data.error || `Lỗi máy chủ (${response.status})`);
-      }
-
-      const protectedUrl =
-        data.localProtectedUrl || data.protectedImageUrl || originalPreviewUrl;
-      if (data.hashId && protectedUrl.startsWith("data:")) {
-        cacheSessionImage(data.hashId, protectedUrl);
-      }
-
-      const shieldResult: ShieldResult = {
-        ...data,
-        localOriginalUrl: originalPreviewUrl,
-        localProtectedUrl: protectedUrl,
-      };
-
-      setResult(shieldResult);
-      await refreshAudit();
-      showToast(
-        shieldResult.isSimulated
-          ? "Đã tạo ảnh thử nghiệm ở chế độ mô phỏng."
-          : `Ảnh đã được bảo vệ bằng ${shieldResult.method ?? method}.`,
-        shieldResult.isSimulated ? "warning" : "success"
+    let successCount = 0;
+    for (const item of queue) {
+      setQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id ? { ...q, status: "processing", error: undefined } : q
+        )
       );
 
+      try {
+        const formData = new FormData();
+        formData.append("image", item.file);
+        formData.append("epsilon", epsilon.toFixed(2));
+        formData.append("method", method);
+        formData.append("mockMode", String(config.mockMode));
+        if (!config.mockMode) {
+          formData.append("backendUrl", config.baseUrl);
+        }
+
+        const response = await fetch("/api/shield/protect", {
+          method: "POST",
+          body: formData,
+        });
+        const data = (await response.json()) as ShieldResult & { error?: string };
+        if (!response.ok) {
+          throw new Error(data.error || `Lỗi máy chủ (${response.status})`);
+        }
+
+        const protectedUrl =
+          data.localProtectedUrl || data.protectedImageUrl || item.previewUrl;
+        if (data.hashId && protectedUrl.startsWith("data:")) {
+          cacheSessionImage(data.hashId, protectedUrl);
+        }
+
+        const shieldResult: ShieldResult = {
+          ...data,
+          localOriginalUrl: item.previewUrl,
+          localProtectedUrl: protectedUrl,
+        };
+
+        successCount += 1;
+        setQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id
+              ? { ...q, status: "done", result: shieldResult }
+              : q
+          )
+        );
+        setActiveId(item.id);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Xử lý Shield thất bại.";
+        setQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id ? { ...q, status: "error", error: msg } : q
+          )
+        );
+        setErrorMessage(msg);
+      }
+    }
+
+    await refreshAudit();
+    setProcessing(false);
+    if (successCount > 0) {
+      showToast(`Đã bảo vệ ${successCount}/${queue.length} ảnh.`, "success");
       setTimeout(() => {
         resultRef.current?.scrollIntoView({
           behavior: "smooth",
           block: "nearest",
         });
       }, 80);
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Xử lý Shield thất bại.";
-      setErrorMessage(msg);
-      showToast(msg, "danger");
-    } finally {
-      setProcessing(false);
     }
   };
 
-  const handleDownloadProtected = () => {
-    const src = result?.localProtectedUrl || result?.protectedImageUrl;
-    if (!src) {
-      showToast("Không tìm thấy tệp ảnh đã bảo vệ để lưu.", "warning");
-      return;
-    }
-
-    const fileName = `shield_${result?.hashId.slice(2, 10) || "protected"}.png`;
+  const handleDownloadSingle = (item: BatchItem) => {
+    const src = item.result?.localProtectedUrl || item.result?.protectedImageUrl;
+    if (!src) return;
+    const base = item.name.replace(/\.[^.]+$/, "");
+    const fileName = `${base}_shield_${item.result?.method ?? method}.png`;
     const link = document.createElement("a");
     link.href = src;
     link.download = fileName;
     document.body.appendChild(link);
     link.click();
     link.remove();
-    showToast(`Đã tải ảnh an toàn (${fileName}) về máy.`, "success");
+    showToast(`Đã tải ${fileName} về máy.`, "success");
   };
+
+  const handleDownloadZip = async () => {
+    const completed = queue.filter((q) => q.status === "done" && q.result);
+    if (completed.length === 0 || zipping) return;
+
+    setZipping(true);
+    try {
+      const zip = new JSZip();
+      const manifest: Array<Record<string, unknown>> = [];
+
+      for (let i = 0; i < completed.length; i += 1) {
+        const item = completed[i];
+        const res = item.result!;
+        const dataUrl = res.localProtectedUrl || res.protectedImageUrl;
+        const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : "";
+        const baseName = item.name.replace(/\.[^.]+$/, "");
+        const outName = `${String(i + 1).padStart(2, "0")}_${baseName}_shield.png`;
+        if (base64) {
+          zip.file(outName, base64, { base64: true });
+        }
+        manifest.push({
+          file: outName,
+          originalName: item.name,
+          method: res.method ?? method,
+          epsilon: res.epsilon,
+          psnr: res.psnr,
+          ssim: res.ssim,
+          evasionScore: res.evasionScore,
+          jpegEvasionScore: res.jpegEvasionScore,
+          hashId: res.hashId,
+          isSimulated: res.isSimulated,
+          createdAt: res.createdAt,
+        });
+      }
+
+      zip.file("manifest.json", JSON.stringify(manifest, null, 2));
+      const blob = await zip.generateAsync({ type: "blob" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `defend_shield_batch_${Date.now()}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(
+        `Đã đóng gói ZIP gồm ${completed.length} ảnh và manifest.json.`,
+        "success"
+      );
+    } catch {
+      showToast("Không thể tạo tệp ZIP.", "danger");
+    } finally {
+      setZipping(false);
+    }
+  };
+
+  const activeItem =
+    queue.find((q) => q.id === activeId) ?? queue[0] ?? null;
+  const activeResult = activeItem?.result ?? null;
+  const doneCount = queue.filter((q) => q.status === "done").length;
 
   const isRecommended = Math.abs(epsilon - 0.03) < 0.001;
   const epsilonBadgeLabel = isRecommended
@@ -223,24 +323,40 @@ export function ShieldView() {
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex items-center gap-3">
-        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[13px] border border-[#175A6B]/30 bg-[#175A6B]/12 text-[#175A6B]">
-          <Sparkles className="h-[22px] w-[22px]" aria-hidden="true" />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[13px] border border-[var(--primary-accent)]/30 bg-[var(--primary-accent)]/12 text-[var(--primary-accent)]">
+            <Sparkles className="h-[22px] w-[22px]" aria-hidden="true" />
+          </div>
+          <div>
+            <h1 className="text-[19px] font-bold text-[var(--text-primary)]">
+              Shield · Bảo vệ ảnh
+            </h1>
+            <p className="text-[12.5px] text-[var(--text-secondary)]">
+              Xử lý 1 hoặc nhiều ảnh (FGSM / PGD), phóng to, bản đồ nhiễu &amp; tải ZIP
+            </p>
+          </div>
         </div>
-        <div>
-          <h1 className="text-[19px] font-bold text-[#1D2930]">
-            Shield · Bảo vệ ảnh
-          </h1>
-          <p className="text-[12.5px] text-[#4A5860]">
-            Tạo nhiễu đối nghịch FGSM / PGD chống nhận diện khuôn mặt AI
-          </p>
-        </div>
+
+        {doneCount > 0 && (
+          <button
+            type="button"
+            disabled={zipping}
+            onClick={handleDownloadZip}
+            className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--status-success)] px-4 text-[13.5px] font-semibold text-white hover:opacity-90 disabled:opacity-60"
+          >
+            <FileArchive className="h-4 w-4" aria-hidden="true" />
+            <span>
+              {zipping ? "Đang nén ZIP..." : `Tải gói ZIP (${doneCount} ảnh)`}
+            </span>
+          </button>
+        )}
       </div>
 
       {errorMessage && (
         <div
           role="alert"
-          className="flex items-start gap-3 rounded-xl border border-[#A8261C]/40 bg-[#A8261C]/10 p-3.5 text-[13px] text-[#A8261C]"
+          className="flex items-start gap-3 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--status-danger)]/10 p-3.5 text-[13px] text-[var(--status-danger)]"
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <span className="flex-1">{errorMessage}</span>
@@ -248,26 +364,28 @@ export function ShieldView() {
       )}
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
-        {/* Left column: 3 steps */}
+        {/* Left column */}
         <div
           className={`space-y-4 ${
-            result ? "lg:col-span-6" : "lg:col-span-8 lg:col-start-3"
+            activeResult ? "lg:col-span-6" : "lg:col-span-8 lg:col-start-3"
           }`}
         >
-          {/* Step 1 */}
+          {/* Step 1: Multi-image picker */}
           <StepCard
             number={1}
-            title="Chọn ảnh chân dung"
-            subtitle="Ảnh chỉ xử lý trong phiên hiện tại, không lưu dài hạn trên máy chủ."
+            title="Chọn một hoặc nhiều ảnh chân dung"
+            subtitle="Hỗ trợ tối đa 12 ảnh mỗi lượt (JPG, PNG, WebP · ≤ 15 MB/ảnh)."
           >
             <input
               ref={fileInputRef}
               type="file"
+              multiple
               accept="image/png,image/jpeg,image/webp,image/*"
               className="hidden"
               onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleFileSelected(file);
+                if (e.target.files && e.target.files.length > 0) {
+                  void handleFilesSelected(e.target.files);
+                }
                 e.target.value = "";
               }}
             />
@@ -281,74 +399,114 @@ export function ShieldView() {
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOver(false);
-                const file = e.dataTransfer.files?.[0];
-                if (file) void handleFileSelected(file);
+                if (e.dataTransfer.files.length > 0) {
+                  void handleFilesSelected(e.dataTransfer.files);
+                }
               }}
-              className={`rounded-[14px] border-2 border-dashed transition-colors ${
+              className={`rounded-[14px] border-2 border-dashed p-4 transition-colors ${
                 dragOver
-                  ? "border-[#175A6B] bg-[#175A6B]/8"
-                  : originalPreviewUrl
-                  ? "border-[#175A6B]/40"
-                  : "border-[#CFC3AE]"
+                  ? "border-[var(--primary-accent)] bg-[var(--primary-accent)]/8"
+                  : queue.length > 0
+                  ? "border-[var(--primary-accent)]/40"
+                  : "border-[var(--border-strong)]"
               }`}
             >
-              {!originalPreviewUrl ? (
-                <div className="flex flex-col items-center px-4 py-7 text-center">
-                  <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[#175A6B]/12 text-[#175A6B]">
-                    <ImagePlus className="h-[26px] w-[26px]" aria-hidden="true" />
-                  </div>
-                  <p className="mt-3 text-[14px] font-semibold text-[#1D2930]">
-                    Kéo thả hoặc chọn ảnh từ thư viện
-                  </p>
-                  <p className="mt-1 text-[12.5px] text-[#5F6A71]">
-                    Hỗ trợ JPG · PNG · WebP (tối đa 15 MB)
-                  </p>
-                  <div className="mt-4 grid w-full max-w-xs grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="flex h-11 items-center justify-center gap-2 rounded-xl border border-[#CFC3AE] bg-white px-3 text-[14px] font-semibold text-[#1D2930] transition-colors hover:bg-[#F0E9DC]"
-                    >
-                      <ImageIcon className="h-4 w-4" aria-hidden="true" />
-                      <span>Thư viện</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCameraModalOpen(true)}
-                      className="flex h-11 items-center justify-center gap-2 rounded-xl border border-[#CFC3AE] bg-white px-3 text-[14px] font-semibold text-[#1D2930] transition-colors hover:bg-[#F0E9DC]"
-                    >
-                      <Camera className="h-4 w-4" aria-hidden="true" />
-                      <span>Chụp ảnh</span>
-                    </button>
-                  </div>
+              <div className="flex flex-col items-center py-4 text-center">
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[var(--primary-accent)]/12 text-[var(--primary-accent)]">
+                  <ImagePlus className="h-6 w-6" aria-hidden="true" />
                 </div>
-              ) : (
-                <div className="relative overflow-hidden rounded-[12px]">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={originalPreviewUrl}
-                    alt="Ảnh chân dung gốc đã chọn"
-                    className="h-60 w-full object-cover"
-                  />
-                  <div className="absolute top-2.5 left-2.5">
-                    <StatusBadge
-                      label="ẢNH GỐC"
-                      tone="info"
-                      icon={<ImageIcon className="h-3.5 w-3.5" />}
-                    />
-                  </div>
-                  <div className="absolute right-2.5 bottom-2.5 flex items-center gap-2">
+                <p className="mt-2.5 text-[14px] font-semibold text-[var(--text-primary)]">
+                  Kéo thả nhiều ảnh hoặc bấm chọn từ máy
+                </p>
+                <div className="mt-3 flex flex-wrap justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex h-10 items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-4 text-[13.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-sunken)]"
+                  >
+                    <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                    <span>Chọn ảnh</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCameraModalOpen(true)}
+                    className="inline-flex h-10 items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-4 text-[13.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-sunken)]"
+                  >
+                    <Camera className="h-4 w-4" aria-hidden="true" />
+                    <span>Chụp ảnh</span>
+                  </button>
+                </div>
+              </div>
+
+              {queue.length > 0 && (
+                <div className="mt-3 space-y-2 border-t border-[var(--border-subtle)] pt-3">
+                  <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
+                    <span>Hàng đợi ({queue.length} ảnh)</span>
                     <button
                       type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-[#E6DDCD] bg-[#FFFCF5]/95 px-3 py-1.5 text-[12.5px] font-semibold text-[#1D2930] shadow-sm transition-colors hover:bg-white"
+                      disabled={processing}
+                      onClick={() => {
+                        setQueue([]);
+                        setActiveId(null);
+                      }}
+                      className="text-[var(--status-danger)] hover:underline disabled:opacity-50"
                     >
-                      <ArrowLeftRight
-                        className="h-3.5 w-3.5 text-[#175A6B]"
-                        aria-hidden="true"
-                      />
-                      <span>Đổi ảnh</span>
+                      Xoá hàng đợi
                     </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {queue.map((item) => {
+                      const isActive = item.id === activeItem?.id;
+                      return (
+                        <div
+                          key={item.id}
+                          className={`group relative overflow-hidden rounded-xl border p-1.5 transition-all ${
+                            isActive
+                              ? "border-[var(--primary-accent)] bg-[var(--primary-accent)]/8"
+                              : "border-[var(--border-subtle)] bg-[var(--surface-elevated)]"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setActiveId(item.id)}
+                            className="w-full text-left"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={item.previewUrl}
+                              alt={item.name}
+                              className="h-20 w-full rounded-lg object-cover"
+                            />
+                            <div className="mt-1.5 flex items-center justify-between gap-1 px-0.5">
+                              <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
+                                {item.name}
+                              </span>
+                              {item.status === "done" && (
+                                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--status-success)]" />
+                              )}
+                              {item.status === "processing" && (
+                                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--primary-accent)]" />
+                              )}
+                            </div>
+                          </button>
+                          {!processing && (
+                            <button
+                              type="button"
+                              aria-label={`Xoá ${item.name}`}
+                              onClick={() =>
+                                setQueue((prev) =>
+                                  prev.filter((q) => q.id !== item.id)
+                                )
+                              }
+                              className="absolute top-2 right-2 rounded-full bg-black/60 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -362,8 +520,11 @@ export function ShieldView() {
             subtitle="Chọn FGSM (1 bước) hoặc PGD (đa bước lặp) để so sánh hiệu quả."
           >
             <div className="space-y-3.5">
-              {/* Method selector */}
-              <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Thuật toán tạo nhiễu">
+              <div
+                className="grid grid-cols-2 gap-2"
+                role="radiogroup"
+                aria-label="Thuật toán tạo nhiễu"
+              >
                 {(["FGSM", "PGD"] as const).map((m) => {
                   const active = method === m;
                   return (
@@ -375,18 +536,20 @@ export function ShieldView() {
                       onClick={() => setMethod(m)}
                       className={`rounded-xl border px-3 py-2.5 text-left transition-colors ${
                         active
-                          ? "border-[#175A6B] bg-[#175A6B]/12"
-                          : "border-[#E6DDCD] bg-[#F0E9DC] hover:border-[#CFC3AE]"
+                          ? "border-[var(--primary-accent)] bg-[var(--primary-accent)]/12"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-sunken)] hover:border-[var(--border-strong)]"
                       }`}
                     >
                       <div
                         className={`font-mono-code text-[13.5px] font-bold ${
-                          active ? "text-[#175A6B]" : "text-[#1D2930]"
+                          active
+                            ? "text-[var(--primary-accent)]"
+                            : "text-[var(--text-primary)]"
                         }`}
                       >
                         {m}
                       </div>
-                      <div className="text-[11.5px] text-[#4A5860]">
+                      <div className="text-[11.5px] text-[var(--text-secondary)]">
                         {m === "FGSM"
                           ? "Nhanh (1 bước gradient)"
                           : "Mạnh (PGD 10 bước)"}
@@ -397,11 +560,11 @@ export function ShieldView() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
-                <span className="font-mono-code text-[18px] font-bold text-[#175A6B]">
+                <span className="font-mono-code text-[18px] font-bold text-[var(--primary-accent)]">
                   ε = {epsilon.toFixed(2)}
                 </span>
                 <StatusBadge label={epsilonBadgeLabel} tone={epsilonTone} />
-                <span className="ml-auto text-[12.5px] text-[#4A5860]">
+                <span className="ml-auto text-[12.5px] text-[var(--text-secondary)]">
                   {epsilonEffectLabel}
                 </span>
               </div>
@@ -432,22 +595,20 @@ export function ShieldView() {
                       onClick={() => setEpsilon(preset.value)}
                       className={`rounded-xl border py-2.5 text-center transition-colors ${
                         selected
-                          ? "border-[#175A6B]/55 bg-[#175A6B]/14"
-                          : "border-[#E6DDCD] bg-[#F0E9DC] hover:border-[#CFC3AE]"
+                          ? "border-[var(--primary-accent)]/55 bg-[var(--primary-accent)]/14"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-sunken)] hover:border-[var(--border-strong)]"
                       }`}
                     >
                       <div
                         className={`text-[13px] font-semibold ${
-                          selected ? "text-[#175A6B]" : "text-[#4A5860]"
+                          selected
+                            ? "text-[var(--primary-accent)]"
+                            : "text-[var(--text-secondary)]"
                         }`}
                       >
                         {preset.label}
                       </div>
-                      <div
-                        className={`font-mono-code mt-0.5 text-[12.5px] ${
-                          selected ? "text-[#1D2930]" : "text-[#5F6A71]"
-                        }`}
-                      >
+                      <div className="font-mono-code mt-0.5 text-[12.5px] text-[var(--text-primary)]">
                         {preset.value.toFixed(2)}
                       </div>
                     </button>
@@ -455,12 +616,12 @@ export function ShieldView() {
                 })}
               </div>
 
-              <div className="flex items-start gap-2.5 rounded-xl border border-[#E6DDCD] bg-[#F0E9DC] p-3">
+              <div className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-3">
                 <Lightbulb
-                  className="mt-0.5 h-[18px] w-[18px] shrink-0 text-[#8A5A12]"
+                  className="mt-0.5 h-[18px] w-[18px] shrink-0 text-[var(--status-warning)]"
                   aria-hidden="true"
                 />
-                <p className="text-[12.5px] leading-relaxed text-[#4A5860]">
+                <p className="text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
                   ε càng cao thì ảnh càng khó bị AI nhận diện nhưng có thể xuất
                   hiện nhiễu nhẹ. Mức 0.03 cân bằng tốt giữa PSNR/SSIM và khả
                   năng đánh lừa.
@@ -473,13 +634,13 @@ export function ShieldView() {
           <StepCard
             number={3}
             title="Kích hoạt & đo lường"
-            subtitle="Tạo nhiễu trên mô hình đại diện và đo đánh lừa trên mô hình kiểm chứng độc lập."
+            subtitle="Xử lý toàn bộ hàng đợi ảnh và đo độ bền sau nén JPEG Q=85."
           >
             <button
               type="button"
-              disabled={!selectedFile || processing}
-              onClick={handleProtect}
-              className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#175A6B] px-5 text-[15px] font-semibold text-white transition-colors hover:bg-[#104652] disabled:cursor-not-allowed disabled:bg-[#E6DDCD] disabled:text-[#5F6A71]"
+              disabled={queue.length === 0 || processing}
+              onClick={handleProtectAll}
+              className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--primary-accent)] px-5 text-[15px] font-semibold text-white transition-colors hover:bg-[var(--primary-pressed)] disabled:cursor-not-allowed disabled:bg-[var(--border-subtle)] disabled:text-[var(--text-muted)]"
             >
               {processing ? (
                 <>
@@ -489,36 +650,43 @@ export function ShieldView() {
               ) : (
                 <>
                   <Zap className="h-5 w-5" aria-hidden="true" />
-                  <span>Kích hoạt Shield ({method})</span>
+                  <span>
+                    Kích hoạt Shield ({method})
+                    {queue.length > 1 ? ` · ${queue.length} ảnh` : ""}
+                  </span>
                 </>
               )}
             </button>
-            {!selectedFile && (
-              <p className="mt-2 text-[12.5px] font-medium text-[#8A5A12]">
-                Vui lòng chọn ảnh trước khi kích hoạt Shield.
+            {queue.length === 0 && (
+              <p className="mt-2 text-[12.5px] font-medium text-[var(--status-warning)]">
+                Vui lòng chọn ít nhất một ảnh trước khi kích hoạt Shield.
               </p>
             )}
           </StepCard>
         </div>
 
-        {/* Right column: Comparison Result */}
-        {result && (
+        {/* Right column: Active Item Comparison Result */}
+        {activeResult && activeItem && (
           <div ref={resultRef} className="lg:col-span-6">
-            <div className="paper-card border-[#175A6B]/25 p-4 sm:p-5">
+            <div className="paper-card border-[var(--primary-accent)]/25 p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-[15px] font-bold text-[#1D2930]">
-                  Kết quả so sánh ({result.method ?? method})
+                <h2 className="truncate text-[15px] font-bold text-[var(--text-primary)]">
+                  So sánh: {activeItem.name}
                 </h2>
-                {result.isSimulated ? (
+                {activeResult.isSimulated ? (
                   <StatusBadge
                     label="MÔ PHỎNG"
                     tone="warning"
                     icon={<FlaskConical className="h-3.5 w-3.5" />}
                   />
-                ) : result.evasionScore != null ? (
+                ) : activeResult.evasionScore != null ? (
                   <StatusBadge
-                    label={`Đánh lừa ${(result.evasionScore * 100).toFixed(0)}%`}
-                    tone={result.evasionScore >= 0.7 ? "success" : "warning"}
+                    label={`Đánh lừa ${(activeResult.evasionScore * 100).toFixed(
+                      0
+                    )}%`}
+                    tone={
+                      activeResult.evasionScore >= 0.7 ? "success" : "warning"
+                    }
                     icon={<EyeOff className="h-3.5 w-3.5" />}
                   />
                 ) : (
@@ -526,13 +694,13 @@ export function ShieldView() {
                 )}
               </div>
 
-              <div className="mt-3 rounded-[16px] bg-[#12171A] p-1.5">
+              <div className="mt-3 rounded-[16px] bg-[#12171A] p-2">
                 <div className="mx-auto max-w-[440px]">
-                  {originalPreviewUrl && result.localProtectedUrl ? (
+                  {activeItem.previewUrl && activeResult.localProtectedUrl ? (
                     <BeforeAfterSlider
-                      beforeSrc={originalPreviewUrl}
-                      afterSrc={result.localProtectedUrl}
-                      overlayLabel={`${result.method ?? method} ε=${result.epsilon.toFixed(2)}`}
+                      beforeSrc={activeItem.previewUrl}
+                      afterSrc={activeResult.localProtectedUrl}
+                      overlayLabel={`${activeResult.method ?? method} ε=${activeResult.epsilon.toFixed(2)}`}
                     />
                   ) : (
                     <div className="flex aspect-[4/5] items-center justify-center text-[13px] text-[#A9B4B8]">
@@ -542,88 +710,100 @@ export function ShieldView() {
                 </div>
               </div>
 
-              <p className="mt-2 text-[12.5px] text-[#5F6A71]">
-                Kéo thanh trượt (hoặc dùng phím mũi tên ← / →) để so sánh ảnh gốc
-                và ảnh đã chèn nhiễu.
+              <p className="mt-2 text-[12.5px] text-[var(--text-muted)]">
+                Kéo thanh trượt (hoặc ← / →), chọn mức phóng to 1x/2x/4x hoặc
+                bật <strong>Bản đồ nhiễu</strong> để kiểm tra vùng nhiễu pixel.
               </p>
 
               <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                 <ResultStat
                   label="Đánh lừa (Gốc)"
                   value={
-                    result.evasionScore != null
-                      ? formatPercent(result.evasionScore)
+                    activeResult.evasionScore != null
+                      ? formatPercent(activeResult.evasionScore)
                       : "Chưa đo"
                   }
-                  color={result.evasionScore != null ? "#2C7A52" : "#5F6A71"}
+                  color={
+                    activeResult.evasionScore != null
+                      ? "var(--status-success)"
+                      : "var(--text-muted)"
+                  }
                 />
                 <ResultStat
                   label="Sau nén JPEG"
                   value={
-                    result.jpegEvasionScore != null
-                      ? formatPercent(result.jpegEvasionScore)
+                    activeResult.jpegEvasionScore != null
+                      ? formatPercent(activeResult.jpegEvasionScore)
                       : "Chưa đo"
                   }
-                  color={result.jpegEvasionScore != null ? "#175A6B" : "#5F6A71"}
+                  color={
+                    activeResult.jpegEvasionScore != null
+                      ? "var(--primary-accent)"
+                      : "var(--text-muted)"
+                  }
                 />
                 <ResultStat
                   label="PSNR"
                   value={
-                    result.psnr != null ? `${result.psnr.toFixed(1)} dB` : "Chưa đo"
+                    activeResult.psnr != null
+                      ? `${activeResult.psnr.toFixed(1)} dB`
+                      : "Chưa đo"
                   }
-                  color="#175A6B"
+                  color="var(--primary-accent)"
                 />
                 <ResultStat
                   label="SSIM"
                   value={
-                    result.ssim != null ? result.ssim.toFixed(3) : "Chưa đo"
+                    activeResult.ssim != null
+                      ? activeResult.ssim.toFixed(3)
+                      : "Chưa đo"
                   }
-                  color={result.ssim != null ? "#9A5B3F" : "#5F6A71"}
+                  color={
+                    activeResult.ssim != null
+                      ? "var(--secondary-accent)"
+                      : "var(--text-muted)"
+                  }
                 />
               </div>
 
-              {!result.isSimulated && (result.surrogateModel || result.transferModel) && (
-                <div className="mt-3 rounded-xl border border-[#E6DDCD] bg-[#F0E9DC]/70 px-3.5 py-2.5 text-[12px] text-[#4A5860] space-y-1">
-                  {result.surrogateModel && (
-                    <div>
-                      Mô hình tạo nhiễu: <strong className="text-[#1D2930]">{result.surrogateModel}</strong>
-                    </div>
-                  )}
-                  {result.transferModel && (
-                    <div>
-                      Mô hình kiểm chứng chéo: <strong className="text-[#1D2930]">{result.transferModel}</strong>
-                    </div>
-                  )}
-                  {result.processingMs != null && (
-                    <div>
-                      Thời gian xử lý: <span className="font-mono-code font-semibold">{result.processingMs} ms</span>
-                    </div>
-                  )}
-                </div>
-              )}
-
               <div className="mt-3">
-                <HashIdCard hashId={result.hashId} />
+                <HashIdCard hashId={activeResult.hashId} />
               </div>
 
-              {result.isSimulated && (
-                <div className="mt-3 flex items-start gap-2 rounded-xl border border-[#8A5A12]/35 bg-[#8A5A12]/10 p-3 text-[12px] text-[#8A5A12]">
-                  <FlaskConical className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              {activeResult.isSimulated && (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--status-warning)]/35 bg-[var(--status-warning)]/10 p-3 text-[12px] text-[var(--status-warning)]">
+                  <FlaskConical
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                    aria-hidden="true"
+                  />
                   <span>
-                    {result.note ||
-                      "Kết quả mô phỏng (không chạy mô hình AI thật). Không có số liệu đánh lừa thực tế."}
+                    {activeResult.note ||
+                      "Kết quả mô phỏng (không chạy mô hình AI thật)."}
                   </span>
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={handleDownloadProtected}
-                className="mt-4 flex h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-[#2C7A52] px-5 text-[15px] font-semibold text-white transition-colors hover:bg-[#236342]"
-              >
-                <Download className="h-[18px] w-[18px]" aria-hidden="true" />
-                <span>Lưu ảnh an toàn về máy</span>
-              </button>
+              <div className="mt-4 flex flex-wrap gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadSingle(activeItem)}
+                  className="flex h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--status-success)] px-4 text-[14px] font-semibold text-white hover:opacity-90"
+                >
+                  <Download className="h-[18px] w-[18px]" aria-hidden="true" />
+                  <span>Lưu ảnh này</span>
+                </button>
+                {doneCount > 1 && (
+                  <button
+                    type="button"
+                    disabled={zipping}
+                    onClick={handleDownloadZip}
+                    className="flex h-[48px] items-center justify-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-4 text-[14px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-sunken)]"
+                  >
+                    <FileArchive className="h-[18px] w-[18px]" />
+                    <span>Tải ZIP ({doneCount})</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -634,7 +814,7 @@ export function ShieldView() {
         onClose={() => setCameraModalOpen(false)}
         onCapture={(file) => {
           setCameraModalOpen(false);
-          void handleFileSelected(file);
+          void handleFilesSelected([file]);
         }}
       />
     </div>
@@ -655,12 +835,14 @@ function StepCard({
   return (
     <section className="paper-card p-5">
       <div className="flex items-start gap-2.5">
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#175A6B]/35 bg-[#175A6B]/12 text-[13px] font-bold text-[#175A6B]">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--primary-accent)]/35 bg-[var(--primary-accent)]/12 text-[13px] font-bold text-[var(--primary-accent)]">
           {number}
         </span>
         <div>
-          <h2 className="text-[15.5px] font-bold text-[#1D2930]">{title}</h2>
-          <p className="mt-0.5 text-[12.5px] leading-snug text-[#4A5860]">
+          <h2 className="text-[15.5px] font-bold text-[var(--text-primary)]">
+            {title}
+          </h2>
+          <p className="mt-0.5 text-[12.5px] leading-snug text-[var(--text-secondary)]">
             {subtitle}
           </p>
         </div>
@@ -680,8 +862,10 @@ function ResultStat({
   color: string;
 }) {
   return (
-    <div className="rounded-xl border border-[#E6DDCD] bg-[#F0E9DC] p-2.5">
-      <div className="truncate text-[11px] text-[#5F6A71]">{label}</div>
+    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-2.5">
+      <div className="truncate text-[11px] text-[var(--text-muted)]">
+        {label}
+      </div>
       <div
         className="font-mono-code mt-1 text-[13px] font-bold"
         style={{ color }}
@@ -776,7 +960,7 @@ function WebcamCaptureModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#12171A]/65 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0D1317]/65 p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="webcam-modal-title"
@@ -784,16 +968,16 @@ function WebcamCaptureModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md rounded-2xl border border-[#E6DDCD] bg-[#FFFCF5] p-5 shadow-2xl">
+      <div className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-5 shadow-2xl">
         <div className="flex items-center justify-between">
-          <h2 id="webcam-modal-title" className="text-[17px] font-bold text-[#1D2930]">
+          <h2 id="webcam-modal-title" className="text-[17px] font-bold text-[var(--text-primary)]">
             Chụp ảnh chân dung
           </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Đóng camera"
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-[#4A5860] hover:bg-[#F0E9DC]"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--surface-sunken)]"
           >
             <X className="h-5 w-5" />
           </button>
@@ -817,7 +1001,7 @@ function WebcamCaptureModal({
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 h-11 rounded-xl border border-[#CFC3AE] bg-white text-[14px] font-semibold text-[#1D2930] hover:bg-[#F0E9DC]"
+            className="flex-1 h-11 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] text-[14px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-sunken)]"
           >
             Huỷ
           </button>
@@ -825,7 +1009,7 @@ function WebcamCaptureModal({
             type="button"
             disabled={!ready || Boolean(error)}
             onClick={handleSnap}
-            className="flex-1 h-11 rounded-xl bg-[#175A6B] text-[14px] font-semibold text-white hover:bg-[#104652] disabled:bg-[#E6DDCD] disabled:text-[#5F6A71]"
+            className="flex-1 h-11 rounded-xl bg-[var(--primary-accent)] text-[14px] font-semibold text-white hover:bg-[var(--primary-pressed)] disabled:bg-[var(--border-subtle)] disabled:text-[var(--text-muted)]"
           >
             Chụp ảnh
           </button>

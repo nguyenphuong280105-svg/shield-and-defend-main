@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
-import { verifyServerAuditChain } from "@/lib/server-audit";
+import { listServerAudit, verifyServerAuditChain } from "@/lib/server-audit";
 
 export async function GET(request: NextRequest) {
   const ip = getClientIp(request.headers);
@@ -13,5 +13,34 @@ export async function GET(request: NextRequest) {
   }
 
   const report = verifyServerAuditChain();
-  return NextResponse.json(report);
+  const queryHash = request.nextUrl.searchParams.get("hash")?.trim();
+
+  if (!queryHash) {
+    return NextResponse.json(report);
+  }
+
+  const items = listServerAudit();
+  const matched = items.find(
+    (item) => item.hashId.toLowerCase() === queryHash.toLowerCase()
+  );
+
+  // Return strictly anonymized chain metadata (no personal images/videos/emails)
+  return NextResponse.json({
+    ...report,
+    lookup: matched
+      ? {
+          found: true,
+          seq: matched.seq ?? null,
+          type: matched.type,
+          status: matched.status,
+          timestamp: matched.timestamp,
+          hashId: matched.hashId,
+          prevHash: matched.prevHash ?? null,
+          isSimulated: Boolean(matched.isSimulated),
+        }
+      : {
+          found: false,
+          hashId: queryHash,
+        },
+  });
 }

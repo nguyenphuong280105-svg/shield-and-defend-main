@@ -75,7 +75,17 @@ export interface ApiConfig {
   mockMode: boolean;
 }
 
-export type TabId = "home" | "shield" | "defend" | "audit";
+export type TabId = "home" | "shield" | "defend" | "audit" | "account" | "admin";
+
+export type UserRole = "user" | "admin";
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  displayName: string;
+  role: UserRole;
+  createdAt: string;
+}
 
 export function getVerdictLabel(verdict: VerificationVerdict): string {
   switch (verdict) {
