@@ -35,12 +35,16 @@ export function checkRateLimit(
 }
 
 export function getClientIp(headers: Headers): string {
-  const forwarded = headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0]?.trim();
-    if (first) return first;
+  if (process.env.TRUST_PROXY === "true") {
+    const forwarded = headers.get("x-forwarded-for");
+    if (forwarded) {
+      const first = forwarded.split(",")[0]?.trim();
+      if (first) return first;
+    }
+    const realIp = headers.get("x-real-ip")?.trim();
+    if (realIp) return realIp;
   }
-  return headers.get("x-real-ip")?.trim() || "local";
+  return "direct";
 }
 
 export function resetRateLimitsForTest(): void {

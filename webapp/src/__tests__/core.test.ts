@@ -9,7 +9,11 @@ import {
   truncateHash,
 } from "@/lib/formatters";
 import { applySimulatedPerturbation } from "@/lib/perturbation";
-import { checkRateLimit, resetRateLimitsForTest } from "@/lib/rate-limit";
+import {
+  checkRateLimit,
+  getClientIp,
+  resetRateLimitsForTest,
+} from "@/lib/rate-limit";
 import {
   detectImageSignature,
   detectVirtualCameraLabel,
@@ -103,5 +107,18 @@ describe("simulated perturbation", () => {
     expect(out.hashId).toMatch(/^0x[0-9a-f]{64}$/);
     expect(out.psnr).toBeGreaterThan(35);
     expect(out.psnr).toBeLessThan(60);
+  });
+
+  it("ignores spoofed X-Forwarded-For unless TRUST_PROXY=true", () => {
+    const h = new Headers({
+      "x-forwarded-for": "1.2.3.4",
+      "x-real-ip": "5.6.7.8",
+    });
+    delete process.env.TRUST_PROXY;
+    expect(getClientIp(h)).toBe("direct");
+
+    process.env.TRUST_PROXY = "true";
+    expect(getClientIp(h)).toBe("1.2.3.4");
+    delete process.env.TRUST_PROXY;
   });
 });
