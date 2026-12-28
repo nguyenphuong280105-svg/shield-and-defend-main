@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Defend & Shield — Bảo vệ dữ liệu hình ảnh (FGSM) & xác thực eKYC chống Deepfake.">
+  <meta name="theme-color" content="#0A0F1C">
+
+  <!-- iOS / PWA meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Defend & Shield">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png"/>
+
+  <title>Defend &amp; Shield · Anti-Deepfake &amp; FGSM Protection</title>
+  <link rel="manifest" href="manifest.json">
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background-color: #0A0F1C;
+      color: #F9FAFB;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .loading-shell {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100%;
+      gap: 14px;
+      text-align: center;
+    }
+    .spinner {
+      width: 34px;
+      height: 34px;
+      border: 3px solid #1F2937;
+      border-top-color: #06B6D4;
+      border-radius: 50%;
+      animation: spin 0.9s linear infinite;
+    }
+    .loading-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.2px;
+    }
+    .loading-sub {
+      font-size: 12px;
+      color: #9CA3AF;
+    }
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <div class="loading-shell" id="loading">
+    <div class="spinner"></div>
+    <div class="loading-title">Defend &amp; Shield</div>
+    <div class="loading-sub">Đang khởi tạo ứng dụng Web...</div>
+  </div>
+  <script src="live_face_landmarker.js"></script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

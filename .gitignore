@@ -1,0 +1,16 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+.idea/
+
+# Flutter build artifacts
+shield-and-defend-main/.dart_tool/
+shield-and-defend-main/build/
+shield-and-defend-main/android/flutter_maven/
+
+# Webapp
+webapp/node_modules/
+webapp/.next/
+webapp/out/
+webapp/coverage/
+webapp/.env*.local
