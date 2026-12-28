@@ -59,6 +59,7 @@ function writeChainToDisk(items: AuditLogItem[]): void {
 }
 
 export function appendServerAudit(params: {
+  ownerId?: string | null;
   type: AuditLogType;
   status: AuditStatus;
   title: string;
@@ -107,6 +108,7 @@ export function appendServerAudit(params: {
   const entry: AuditLogItem = {
     id: hashId,
     seq,
+    ownerId: params.ownerId ?? null,
     type: params.type,
     status: params.status,
     timestamp,
@@ -127,12 +129,18 @@ export function appendServerAudit(params: {
   return entry;
 }
 
-export function listServerAudit(typeFilter?: AuditLogType | null): AuditLogItem[] {
+export function listServerAudit(
+  typeFilter?: AuditLogType | null,
+  ownerFilter?: { userId: string; role: string } | null
+): AuditLogItem[] {
   const chain = readChainFromDisk();
-  if (!typeFilter) {
-    return chain;
-  }
-  return chain.filter((item) => item.type === typeFilter);
+  return chain.filter((item) => {
+    if (typeFilter && item.type !== typeFilter) return false;
+    if (ownerFilter && ownerFilter.role !== "admin") {
+      return item.ownerId === ownerFilter.userId;
+    }
+    return true;
+  });
 }
 
 export interface ChainVerifyReport {

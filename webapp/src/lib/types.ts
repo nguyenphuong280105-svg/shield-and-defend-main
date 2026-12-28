@@ -56,6 +56,7 @@ export type AuditStatus =
 export interface AuditLogItem {
   id: string;
   seq?: number;
+  ownerId?: string | null;
   type: AuditLogType;
   status: AuditStatus;
   timestamp: string;

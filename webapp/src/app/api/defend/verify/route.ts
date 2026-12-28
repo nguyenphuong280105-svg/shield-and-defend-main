@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { appendServerAudit } from "@/lib/server-audit";
 import type { VerificationResult } from "@/lib/types";
@@ -71,6 +72,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const sessionUser = verifySessionToken(
+    request.cookies.get(SESSION_COOKIE_NAME)?.value
+  );
+  const ownerId = sessionUser?.id ?? null;
+
   const {
     challengeCode,
     deviceInfo,
@@ -105,6 +111,7 @@ export async function POST(request: NextRequest) {
     };
 
     const auditEntry = appendServerAudit({
+      ownerId,
       type: "ekyc",
       status: "inconclusive",
       title: "[Mô phỏng] Chưa kết luận được",
@@ -139,6 +146,7 @@ export async function POST(request: NextRequest) {
       isSimulated: false,
     };
     const auditEntry = appendServerAudit({
+      ownerId,
       type: "ekyc",
       status: "failed",
       title: "Không xác thực được eKYC",
@@ -201,6 +209,7 @@ export async function POST(request: NextRequest) {
         isSimulated: false,
       };
       const auditEntry = appendServerAudit({
+        ownerId,
         type: "ekyc",
         status: "failed",
         title: "Không xác thực được eKYC",
@@ -281,6 +290,7 @@ export async function POST(request: NextRequest) {
         : "Không xác thực được eKYC";
 
     const auditEntry = appendServerAudit({
+      ownerId,
       type: "ekyc",
       status: auditStatus,
       title: auditTitle,
@@ -308,6 +318,7 @@ export async function POST(request: NextRequest) {
       isSimulated: false,
     };
     const auditEntry = appendServerAudit({
+      ownerId,
       type: "ekyc",
       status: "failed",
       title: "Không xác thực được eKYC",

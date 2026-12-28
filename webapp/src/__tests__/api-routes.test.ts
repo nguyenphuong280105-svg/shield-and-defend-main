@@ -150,10 +150,13 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     expect(realRes.status).toBe(503);
     expect(realJson.verdict).toBe("UNVERIFIED");
 
-    // Verify server hash chain integrity and tamper detection
-    const listRes = await auditGet(new NextRequest("http://localhost/api/audit"));
-    const listJson = (await listRes.json()) as { items: Array<{ hashId: string }> };
-    expect(listJson.items.length).toBe(2);
+    // Verify unauthenticated GET /api/audit returns 401
+    const unauthListRes = await auditGet(
+      new NextRequest("http://localhost/api/audit")
+    );
+    expect(unauthListRes.status).toBe(401);
+
+    // Verify server hash chain integrity and tamper detection via /api/audit/verify
 
     const verifyRes = await auditVerifyGet(
       new NextRequest("http://localhost/api/audit/verify")
@@ -235,5 +238,32 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
       })
     );
     expect(loginRes.status).toBe(200);
+
+    // User A creates a simulated shield entry; User B cannot see it, Admin can
+    const shieldFormA = new FormData();
+    shieldFormA.append("epsilon", "0.03");
+    shieldFormA.append("mockMode", "true");
+    shieldFormA.append("image", createTestPngFile("a.png"));
+    const shieldReqA = new NextRequest("http://localhost/api/shield/protect", {
+      method: "POST",
+      body: shieldFormA,
+    });
+    shieldReqA.cookies.set("ds_session", adminCookie!);
+    const shieldResA = await shieldPost(shieldReqA);
+    expect(shieldResA.status).toBe(200);
+
+    const userAuditReq = new NextRequest("http://localhost/api/audit");
+    userAuditReq.cookies.set("ds_session", userCookie!);
+    const userAuditRes = await auditGet(userAuditReq);
+    expect(userAuditRes.status).toBe(200);
+    const userAuditJson = (await userAuditRes.json()) as { items: unknown[] };
+    expect(userAuditJson.items.length).toBe(0);
+
+    const adminAuditReq = new NextRequest("http://localhost/api/audit");
+    adminAuditReq.cookies.set("ds_session", adminCookie!);
+    const adminAuditRes = await auditGet(adminAuditReq);
+    expect(adminAuditRes.status).toBe(200);
+    const adminAuditJson = (await adminAuditRes.json()) as { items: unknown[] };
+    expect(adminAuditJson.items.length).toBe(1);
   });
 });

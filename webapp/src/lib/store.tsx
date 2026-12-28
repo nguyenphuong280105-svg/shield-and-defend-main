@@ -149,23 +149,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const refreshUser = useCallback(async () => {
-    try {
-      const res = await fetch("/api/auth/me", { cache: "no-store" });
-      if (!res.ok) {
-        setUser(null);
-        return;
-      }
-      const data = (await res.json()) as { user?: AuthUser | null };
-      setUser(data.user ?? null);
-    } catch {
-      setUser(null);
-    }
-  }, []);
-
   const refreshAudit = useCallback(async () => {
     try {
       const res = await fetch("/api/audit", { cache: "no-store" });
+      if (res.status === 401) {
+        setItems([]);
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as { items?: AuditLogItem[] };
       if (Array.isArray(data.items)) {
@@ -175,6 +165,27 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       // ignore transient errors
     }
   }, []);
+
+  const refreshUser = useCallback(async () => {
+    try {
+      const res = await fetch("/api/auth/me", { cache: "no-store" });
+      if (!res.ok) {
+        setUser(null);
+        setItems([]);
+        return;
+      }
+      const data = (await res.json()) as { user?: AuthUser | null };
+      setUser(data.user ?? null);
+      if (data.user) {
+        await refreshAudit();
+      } else {
+        setItems([]);
+      }
+    } catch {
+      setUser(null);
+      setItems([]);
+    }
+  }, [refreshAudit]);
 
   const verifyAuditChain = useCallback(async (): Promise<ChainVerifyReport> => {
     const res = await fetch("/api/audit/verify", { cache: "no-store" });

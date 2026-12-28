@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import { applySimulatedPerturbation } from "@/lib/perturbation";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { appendServerAudit } from "@/lib/server-audit";
@@ -75,6 +76,11 @@ export async function POST(request: NextRequest) {
       { status: 415 }
     );
   }
+
+  const sessionUser = verifySessionToken(
+    request.cookies.get(SESSION_COOKIE_NAME)?.value
+  );
+  const ownerId = sessionUser?.id ?? null;
 
   const { epsilon, method, mockMode, backendUrl } = parsedMeta.data;
   const resolvedBackend =
@@ -172,6 +178,7 @@ export async function POST(request: NextRequest) {
       };
 
       const auditEntry = appendServerAudit({
+        ownerId,
         type: "shield",
         status: "protected",
         title: `Ảnh đã được Shield (${result.method}) bảo vệ`,
@@ -232,6 +239,7 @@ export async function POST(request: NextRequest) {
     };
 
     const auditEntry = appendServerAudit({
+      ownerId,
       type: "shield",
       status: "protected",
       title: "[Mô phỏng] Ảnh thử nghiệm nhiễu cục bộ",
