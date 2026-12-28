@@ -7,7 +7,11 @@ import httpx
 import numpy as np
 from PIL import Image
 
-from app.defend_engine import compute_rppg_pos_and_chrom
+from app.defend_engine import (
+    _extract_digits_from_text,
+    _lcs_len,
+    compute_rppg_pos_and_chrom,
+)
 from app.main import app
 
 FIXTURE_PORTRAIT = Path(__file__).resolve().parent / "fixtures" / "portrait_test.png"
@@ -59,6 +63,47 @@ def test_rppg_rejects_flat_spoof_signal():
     _, _, snr_db, score = compute_rppg_pos_and_chrom(rgb, fs)
     assert snr_db < 1.0
     assert score < 0.6
+
+
+def test_defend_challenge_one_time_use():
+    c_res = _request("GET", "/api/defend/challenge")
+    assert c_res.status_code == 200
+    ch = c_res.json()
+    assert len(ch["challenge_code"]) == 4
+    assert ch["expires_in_sec"] == 180
+
+    # First use consumes challenge (returns INCONCLUSIVE on dummy video, not 400)
+    first = _request(
+        "POST",
+        "/api/defend/verify",
+        data={
+            "challenge_code": ch["challenge_code"],
+            "challenge_id": ch["challenge_id"],
+            "device_info": "pytest",
+        },
+        files={"video": ("test.webm", b"\x1a\x45\xdf\xa3dummy", "video/webm")},
+    )
+    assert first.status_code == 200
+    assert first.json()["video_retained"] is False
+
+    # Replay with same challenge_id is rejected with 400
+    replay = _request(
+        "POST",
+        "/api/defend/verify",
+        data={
+            "challenge_code": ch["challenge_code"],
+            "challenge_id": ch["challenge_id"],
+            "device_info": "pytest",
+        },
+        files={"video": ("test.webm", b"\x1a\x45\xdf\xa3dummy", "video/webm")},
+    )
+    assert replay.status_code == 400
+
+
+def test_speech_digit_extraction_vietnamese_and_english():
+    assert _extract_digits_from_text("tám bốn chín hai") == "8492"
+    assert _extract_digits_from_text("one two 3 four") == "1234"
+    assert _lcs_len("8492", "8492") == 4
 
 
 def test_defend_rejects_invalid_challenge_code():

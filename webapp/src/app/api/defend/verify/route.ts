@@ -61,6 +61,9 @@ export async function POST(request: NextRequest) {
     videoFile = videoEntry;
   }
 
+  const challengeId = formData.get("challenge_id")?.toString()?.trim() || "";
+  const saveVideoConsent = formData.get("save_video_consent") === "true";
+
   const parsedMeta = defendMetaSchema.safeParse({
     challengeCode: formData.get("challenge_code")?.toString() ?? "",
     deviceInfo: formData.get("device_info")?.toString() || "Web Browser",
@@ -186,6 +189,10 @@ export async function POST(request: NextRequest) {
   try {
     const forwardForm = new FormData();
     forwardForm.append("challenge_code", challengeCode);
+    if (challengeId) {
+      forwardForm.append("challenge_id", challengeId);
+    }
+    forwardForm.append("save_video_consent", String(saveVideoConsent));
     forwardForm.append("device_info", deviceInfo);
     forwardForm.append("is_virtual_cam_hint", String(Boolean(isVirtualCamHint)));
     if (durationSec != null) {
@@ -205,7 +212,16 @@ export async function POST(request: NextRequest) {
 
     if (!upstream.ok) {
       const createdAt = new Date().toISOString();
-      const reason = `Không xác thực được: máy chủ AI trả về lỗi HTTP ${upstream.status}.`;
+      let upstreamDetail = "";
+      try {
+        const errJson = (await upstream.json()) as { detail?: string };
+        upstreamDetail = errJson.detail || "";
+      } catch {
+        // ignore
+      }
+      const reason =
+        upstreamDetail ||
+        `Không xác thực được: máy chủ AI trả về lỗi HTTP ${upstream.status}.`;
       const unverified: VerificationResult = {
         verdict: "UNVERIFIED",
         rppgScore: null,
@@ -230,7 +246,7 @@ export async function POST(request: NextRequest) {
       });
       return NextResponse.json(
         { ...unverified, hashId: auditEntry.hashId, error: reason },
-        { status: 502 }
+        { status: upstream.status === 400 ? 400 : 502 }
       );
     }
 

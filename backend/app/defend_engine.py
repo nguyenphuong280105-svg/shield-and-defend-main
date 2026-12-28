@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import secrets
 import subprocess
 import tempfile
+import threading
 import time
 import wave
 from dataclasses import dataclass
@@ -14,6 +17,94 @@ import imageio_ffmpeg
 import mediapipe as mp
 import numpy as np
 from scipy import signal
+
+# Vietnamese & English digit word normalization for ASR transcript matching
+_DIGIT_WORD_MAP = {
+    "không": "0",
+    "khong": "0",
+    "zero": "0",
+    "oh": "0",
+    "một": "1",
+    "mot": "1",
+    "mốt": "1",
+    "one": "1",
+    "hai": "2",
+    "two": "2",
+    "ba": "3",
+    "three": "3",
+    "bốn": "4",
+    "bon": "4",
+    "tư": "4",
+    "tu": "4",
+    "four": "4",
+    "năm": "5",
+    "nam": "5",
+    "lăm": "5",
+    "lam": "5",
+    "five": "5",
+    "sáu": "6",
+    "sau": "6",
+    "six": "6",
+    "bảy": "7",
+    "bay": "7",
+    "bẩy": "7",
+    "seven": "7",
+    "tám": "8",
+    "tam": "8",
+    "eight": "8",
+    "chín": "9",
+    "chin": "9",
+    "nine": "9",
+}
+
+
+class ChallengeStore:
+    """Server-side one-time challenge code store with TTL (180s)."""
+
+    def __init__(self, ttl_sec: int = 180) -> None:
+        self._ttl_sec = ttl_sec
+        self._lock = threading.Lock()
+        self._items: dict[str, dict] = {}
+
+    def issue(self, digits: int = 4) -> dict:
+        code = "".join(str(secrets.randbelow(10)) for _ in range(digits))
+        challenge_id = secrets.token_hex(12)
+        now = time.time()
+        expires_at = now + self._ttl_sec
+        with self._lock:
+            # Prune expired entries
+            expired = [k for k, v in self._items.items() if v["expires_at"] < now]
+            for k in expired:
+                del self._items[k]
+            self._items[challenge_id] = {
+                "code": code,
+                "expires_at": expires_at,
+                "used": False,
+            }
+        return {
+            "challenge_id": challenge_id,
+            "challenge_code": code,
+            "expires_in_sec": self._ttl_sec,
+        }
+
+    def consume(self, challenge_id: str, challenge_code: str) -> tuple[bool, str]:
+        now = time.time()
+        with self._lock:
+            rec = self._items.get(challenge_id)
+            if not rec:
+                return False, "Mã thử thách không tồn tại hoặc đã hết hạn."
+            if rec["used"]:
+                return False, "Mã thử thách đã được sử dụng (chống phát lại)."
+            if rec["expires_at"] < now:
+                del self._items[challenge_id]
+                return False, "Mã thử thách đã hết hạn."
+            if rec["code"] != challenge_code:
+                return False, "Mã thử thách không khớp."
+            rec["used"] = True
+            return True, "OK"
+
+
+challenge_store = ChallengeStore(ttl_sec=180)
 
 
 @dataclass
@@ -31,6 +122,7 @@ class DefendOutput:
     processing_ms: int
     hash_id: str
     reason: str
+    video_retained: bool = False
 
 
 def _bandpass_filter(sig: np.ndarray, fs: float, low: float = 0.7, high: float = 3.0) -> np.ndarray:
@@ -141,18 +233,82 @@ def _read_wav_samples(wav_path: str) -> tuple[np.ndarray, int]:
     return samples, sr
 
 
+def _extract_digits_from_text(text: str) -> str:
+    tokens = re.findall(r"[0-9a-zA-ZÀ-ỹ]+", text.lower())
+    out: list[str] = []
+    for tok in tokens:
+        if tok.isdigit():
+            out.append(tok)
+        elif tok in _DIGIT_WORD_MAP:
+            out.append(_DIGIT_WORD_MAP[tok])
+    return "".join(out)
+
+
+def _lcs_len(a: str, b: str) -> int:
+    m, n = len(a), len(b)
+    dp = [[0] * (n + 1) for _ in range(m + 1)]
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            if a[i - 1] == b[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1] + 1
+            else:
+                dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
+    return dp[m][n]
+
+
+_WHISPER_LOCK = threading.Lock()
+_WHISPER_MODEL = None
+
+
+def _get_whisper_model():
+    global _WHISPER_MODEL
+    if _WHISPER_MODEL is not None:
+        return _WHISPER_MODEL
+    with _WHISPER_LOCK:
+        if _WHISPER_MODEL is not None:
+            return _WHISPER_MODEL
+        from faster_whisper import WhisperModel  # type: ignore
+
+        _WHISPER_MODEL = WhisperModel("tiny", device="cpu", compute_type="int8")
+        return _WHISPER_MODEL
+
+
+def _transcribe_digits(wav_path: str, challenge_code: str) -> tuple[bool | None, str | None]:
+    """Run local faster-whisper (tiny, int8) to verify spoken challenge digits."""
+    try:
+        model = _get_whisper_model()
+        segments, _ = model.transcribe(
+            wav_path,
+            beam_size=1,
+            vad_filter=True,
+            initial_prompt="0 1 2 3 4 5 6 7 8 9 không một hai ba bốn năm sáu bảy tám chín",
+        )
+        raw_text = " ".join(seg.text.strip() for seg in segments).strip()
+        if not raw_text:
+            return False, "ASR không nghe thấy chữ số rõ ràng."
+        heard_digits = _extract_digits_from_text(raw_text)
+        if not heard_digits:
+            return False, f'ASR nghe: "{raw_text}" (không có chữ số).'
+        lcs = _lcs_len(challenge_code, heard_digits)
+        matched = lcs >= max(2, len(challenge_code) - 1)
+        return matched, f'ASR: "{raw_text}" -> [{heard_digits}]'
+    except Exception:
+        return None, None
+
+
 def _analyze_av_sync(
     mar_trace: np.ndarray,
     frame_times: np.ndarray,
     audio_samples: np.ndarray | None,
     sr: int,
+    wav_path: str,
     challenge_code: str,
 ) -> tuple[float | None, bool | None, str | None]:
     if audio_samples is None or len(audio_samples) < sr * 0.5:
         return None, None, "Không tách được luồng âm thanh từ video."
 
     max_amp = float(np.max(np.abs(audio_samples)))
-    if max_amp < 0.01:
+    if max_amp < 0.008:
         return 0.0, False, "Âm thanh quá nhỏ hoặc micro bị tắt."
 
     # Compute frame-aligned audio RMS envelope
@@ -188,7 +344,9 @@ def _analyze_av_sync(
                 best_c = c
         corr = max(0.0, best_c)
 
-    # Count distinct speech bursts (digit utterances) in 50ms RMS windows
+    # Layer 2 speech recognition (faster-whisper); fall back to burst count if ASR unavailable
+    asr_match, asr_transcript = _transcribe_digits(wav_path, challenge_code)
+
     hop = int(0.05 * sr)
     rms_50ms = np.array(
         [
@@ -200,15 +358,24 @@ def _analyze_av_sync(
     thresh = max(0.015, float(np.percentile(rms_50ms, 85)) * 0.25)
     peaks, _ = signal.find_peaks(rms_50ms, height=thresh, distance=4)
     expected_digits = len(challenge_code)
-    spoken_match = len(peaks) >= max(2, expected_digits - 2)
 
-    av_score = float(np.clip(0.35 + corr * 0.65, 0.0, 1.0)) if spoken_match else float(np.clip(corr * 0.5, 0.0, 1.0))
-    transcript = f"Phát hiện {len(peaks)} cụm âm thanh / {expected_digits} chữ số"
+    if asr_match is not None and asr_transcript is not None:
+        spoken_match = asr_match
+        transcript = asr_transcript
+    else:
+        spoken_match = len(peaks) >= max(2, expected_digits - 2)
+        transcript = f"Phát hiện {len(peaks)} cụm âm thanh / {expected_digits} chữ số"
+
+    av_score = (
+        float(np.clip(0.35 + corr * 0.65, 0.0, 1.0))
+        if spoken_match
+        else float(np.clip(corr * 0.5, 0.0, 1.0))
+    )
     return round(av_score, 4), spoken_match, transcript
 
 
 class DefendEngine:
-    """Real eKYC verification engine: rPPG (POS/CHROM) + lip-sync + audio activity."""
+    """Real eKYC verification engine: input checks + ASR + lip-sync + rPPG (POS/CHROM)."""
 
     def verify(
         self,
@@ -217,6 +384,7 @@ class DefendEngine:
         challenge_code: str,
         is_virtual_cam_hint: bool = False,
         duration_hint_sec: float | None = None,
+        save_video_consent: bool = False,
     ) -> DefendOutput:
         t0 = time.perf_counter()
         digest = hashlib.sha256(video_bytes).hexdigest()
@@ -235,7 +403,8 @@ class DefendEngine:
                 duration_sec=duration_hint_sec or 0.0,
                 processing_ms=int((time.perf_counter() - t0) * 1000),
                 hash_id=f"0x{digest}",
-                reason="Phát hiện nguồn camera ảo từ trình duyệt.",
+                reason="Phát hiện nguồn camera ảo từ nhãn thiết bị trình duyệt.",
+                video_retained=False,
             )
 
         suffix = ".mp4" if "mp4" in file_ext.lower() else ".webm"
@@ -271,17 +440,21 @@ class DefendEngine:
                     processing_ms=int((time.perf_counter() - t0) * 1000),
                     hash_id=f"0x{digest}",
                     reason="Chưa kết luận được: không thể giải mã tệp video.",
+                    video_retained=False,
                 )
 
             raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
             rgb_list: list[list[float]] = []
             mar_list: list[float] = []
             timestamps: list[float] = []
+            luma_list: list[float] = []
+            multi_face_frames = 0
+            total_frames = 0
 
             mp_face_mesh = mp.solutions.face_mesh
             with mp_face_mesh.FaceMesh(
                 static_image_mode=False,
-                max_num_faces=1,
+                max_num_faces=3,
                 refine_landmarks=False,
                 min_detection_confidence=0.5,
                 min_tracking_confidence=0.5,
@@ -291,15 +464,17 @@ class DefendEngine:
                     ret, frame = cap.read()
                     if not ret:
                         break
+                    total_frames += 1
                     pos_msec = float(cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
                     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                     res = face_mesh.process(rgb)
 
                     if res.multi_face_landmarks:
+                        if len(res.multi_face_landmarks) > 1:
+                            multi_face_frames += 1
                         lm = res.multi_face_landmarks[0].landmark
                         h_img, w_img, _ = rgb.shape
 
-                        # Forehead + cheeks skin ROI bounding box
                         xs = [int(lm[idx].x * w_img) for idx in (10, 234, 454, 152)]
                         ys = [int(lm[idx].y * h_img) for idx in (10, 234, 454, 152)]
                         x1 = max(0, min(xs))
@@ -310,8 +485,9 @@ class DefendEngine:
                             roi = rgb[y1:y2, x1:x2]
                             mean_rgb = np.mean(roi, axis=(0, 1))
                             rgb_list.append(mean_rgb.tolist())
+                            luma = float(0.299 * mean_rgb[0] + 0.587 * mean_rgb[1] + 0.114 * mean_rgb[2])
+                            luma_list.append(luma)
 
-                            # Mouth aspect ratio (upper=13, lower=14, left=61, right=291)
                             mw = abs(lm[291].x - lm[61].x) + 1e-6
                             mh = abs(lm[14].y - lm[13].y)
                             mar_list.append(float(mh / mw))
@@ -343,6 +519,50 @@ class DefendEngine:
             else:
                 duration_sec = float(len(timestamps) / 25.0)
 
+            # Layer 1 checks: single face, sufficient lighting, sufficient frames
+            if total_frames > 0 and multi_face_frames > max(3, int(0.10 * total_frames)):
+                return DefendOutput(
+                    verdict="INCONCLUSIVE",
+                    rppg_score=None,
+                    measured_bpm=None,
+                    rppg_method=None,
+                    rppg_snr_db=None,
+                    av_sync_score=None,
+                    spoken_digits_match=None,
+                    recognized_transcript=None,
+                    is_virtual_cam=False,
+                    duration_sec=round(duration_sec, 1),
+                    processing_ms=int((time.perf_counter() - t0) * 1000),
+                    hash_id=f"0x{digest}",
+                    reason=(
+                        f"Chưa kết luận được: phát hiện nhiều hơn 1 khuôn mặt ở "
+                        f"{multi_face_frames}/{total_frames} khung hình."
+                    ),
+                    video_retained=False,
+                )
+
+            avg_luma = float(np.mean(luma_list)) if luma_list else 0.0
+            if luma_list and avg_luma < 40.0:
+                return DefendOutput(
+                    verdict="INCONCLUSIVE",
+                    rppg_score=None,
+                    measured_bpm=None,
+                    rppg_method=None,
+                    rppg_snr_db=None,
+                    av_sync_score=None,
+                    spoken_digits_match=None,
+                    recognized_transcript=None,
+                    is_virtual_cam=False,
+                    duration_sec=round(duration_sec, 1),
+                    processing_ms=int((time.perf_counter() - t0) * 1000),
+                    hash_id=f"0x{digest}",
+                    reason=(
+                        f"Chưa kết luận được: ánh sáng khuôn mặt quá yếu "
+                        f"(độ sáng TB {avg_luma:.0f}/255 < 40)."
+                    ),
+                    video_retained=False,
+                )
+
             if len(rgb_list) < 90 or duration_sec < 6.0:
                 return DefendOutput(
                     verdict="INCONCLUSIVE",
@@ -361,6 +581,7 @@ class DefendEngine:
                         f"Chưa kết luận được: chỉ thu được {len(rgb_list)} khung hình có khuôn mặt "
                         f"({duration_sec:.1f}s), chưa đủ dài để đo rPPG ổn định (cần >= 10s)."
                     ),
+                    video_retained=False,
                 )
 
             eff_fs = len(rgb_list) / max(duration_sec, 1.0)
@@ -372,10 +593,10 @@ class DefendEngine:
                 rgb_arr, eff_fs
             )
             av_score, spoken_match, transcript = _analyze_av_sync(
-                mar_arr, ts_arr, audio_samples, sr, challenge_code
+                mar_arr, ts_arr, audio_samples, sr, tmp_wav_path, challenge_code
             )
 
-            # Decision logic (honest inconclusive when signal is ambiguous)
+            # Layer 5 verdict (never return PASS when audio/rPPG signal is missing or weak)
             if av_score is None:
                 verdict: Literal["PASS", "FAKE", "INCONCLUSIVE"] = "INCONCLUSIVE"
                 reason = "Chưa kết luận được: không đọc được luồng âm thanh micro."
@@ -393,7 +614,7 @@ class DefendEngine:
             elif rppg_score >= 0.45 and av_score >= 0.5:
                 verdict = "PASS"
                 reason = (
-                    f"Xác thực hợp lệ: {method} đo được {bpm:.1f} BPM (SNR {snr_db:.1f} dB) "
+                    f"Đạt: {method} đo được {bpm:.1f} BPM (SNR {snr_db:.1f} dB) "
                     f"và đồng bộ A/V {(av_score * 100):.0f}%."
                 )
             else:
@@ -417,12 +638,20 @@ class DefendEngine:
                 processing_ms=int((time.perf_counter() - t0) * 1000),
                 hash_id=f"0x{digest}",
                 reason=reason,
+                video_retained=bool(save_video_consent),
             )
         finally:
-            for p in (tmp_video_path, tmp_wav_path):
+            # Always delete temporary audio; delete video unless explicit retention consent was given
+            for p in (tmp_wav_path,):
                 try:
                     if os.path.exists(p):
                         os.unlink(p)
+                except OSError:
+                    pass
+            if not save_video_consent:
+                try:
+                    if os.path.exists(tmp_video_path):
+                        os.unlink(tmp_video_path)
                 except OSError:
                     pass
 

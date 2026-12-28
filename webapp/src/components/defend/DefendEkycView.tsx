@@ -51,8 +51,10 @@ export function DefendEkycView({
   const [challenge, setChallenge] = useState<string>(() =>
     generateChallengeCode()
   );
+  const challengeIdRef = useRef<string | null>(null);
   const [durationSec, setDurationSec] = useState<number>(10);
   const [consentGiven, setConsentGiven] = useState(false);
+  const [saveVideoConsent, setSaveVideoConsent] = useState(false);
   const [status, setStatus] = useState("Camera sẽ khởi động khi bạn bắt đầu.");
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
@@ -166,7 +168,11 @@ export function DefendEkycView({
   }, [stopMedia]);
 
   const runRecordingAndVerify = useCallback(
-    async (options: { virtualCamDetected: boolean; simOnly: boolean }) => {
+    async (options: {
+      virtualCamDetected: boolean;
+      simOnly: boolean;
+      challengeOverride?: string;
+    }) => {
       const token = ++sessionTokenRef.current;
       const totalMs = durationSec * 1000;
 
@@ -292,8 +298,12 @@ export function DefendEkycView({
 
       try {
         const formData = new FormData();
-        formData.append("challenge_code", challenge);
+        formData.append("challenge_code", options.challengeOverride ?? challenge);
+        if (challengeIdRef.current) {
+          formData.append("challenge_id", challengeIdRef.current);
+        }
         formData.append("consent_given", String(consentGiven));
+        formData.append("save_video_consent", String(saveVideoConsent));
         formData.append("duration_sec", String(durationSec));
         formData.append(
           "device_info",
@@ -368,6 +378,7 @@ export function DefendEkycView({
       config.baseUrl,
       config.mockMode,
       consentGiven,
+      saveVideoConsent,
       durationSec,
       onResult,
       refreshAudit,
@@ -411,6 +422,27 @@ export function DefendEkycView({
     }
 
     try {
+      let issuedCode = challenge;
+      try {
+        const chRes = await fetch(
+          `/api/defend/challenge?backendUrl=${encodeURIComponent(config.baseUrl)}`,
+          { cache: "no-store" }
+        );
+        if (chRes.ok) {
+          const chData = (await chRes.json()) as {
+            challenge_id?: string;
+            challenge_code?: string;
+          };
+          if (chData.challenge_id && chData.challenge_code) {
+            challengeIdRef.current = chData.challenge_id;
+            issuedCode = chData.challenge_code;
+            setChallenge(issuedCode);
+          }
+        }
+      } catch {
+        // If challenge endpoint is unreachable, verify call will fail honestly with 503
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: "user",
@@ -440,6 +472,7 @@ export function DefendEkycView({
       await runRecordingAndVerify({
         virtualCamDetected: virtualDetected,
         simOnly: false,
+        challengeOverride: issuedCode,
       });
     } catch (err) {
       setFlow("idle");
@@ -665,7 +698,7 @@ export function DefendEkycView({
                 cameraReady
                   ? isVirtualCam
                     ? "Camera: Nghi camera ảo"
-                    : "Camera: Phần cứng"
+                    : "Camera ảo: Chưa hỗ trợ"
                   : "Camera: Chưa kết nối"
               }
               color={
@@ -741,6 +774,20 @@ export function DefendEkycView({
                 <span className="text-[13px] font-semibold text-[#1D2930]">
                   Tôi đồng ý cho hệ thống thu hình ảnh khuôn mặt và giọng nói để
                   xác thực thực thể sống.
+                </span>
+              </label>
+
+              <label className="flex cursor-pointer items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={saveVideoConsent}
+                  disabled={busy}
+                  onChange={(e) => setSaveVideoConsent(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-[#CFC3AE] text-[#175A6B] focus:ring-[#175A6B]"
+                />
+                <span className="text-[12px] text-[#4A5860]">
+                  (Tuỳ chọn) Tôi đồng ý lưu tạm video để kiểm định; nếu không chọn,
+                  máy chủ tự động xoá video ngay sau khi phân tích.
                 </span>
               </label>
             </div>

@@ -5,7 +5,6 @@ import {
   Activity,
   ArrowLeft,
   CheckCheck,
-  CheckCircle2,
   FileDown,
   FlaskConical,
   Hash,
@@ -373,16 +372,16 @@ function VerificationBody({
           <div className="text-[15.5px] font-bold text-[#1D2930]">
             Kiểm tra thiết bị
           </div>
-          <div className="text-[12.5px] text-[#5F6A71]">Chống camera ảo</div>
+          <div className="text-[12.5px] text-[#5F6A71]">Phát hiện camera ảo</div>
           <div className="mt-2">
             <StatusBadge
-              label={result.isVirtualCam ? "Camera ảo" : "Camera gốc"}
-              tone={result.isVirtualCam ? "danger" : "success"}
+              label={result.isVirtualCam ? "Nghi camera ảo" : "Chưa hỗ trợ"}
+              tone={result.isVirtualCam ? "danger" : "info"}
               icon={
                 result.isVirtualCam ? (
                   <ShieldAlert className="h-3.5 w-3.5" />
                 ) : (
-                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <Video className="h-3.5 w-3.5" />
                 )
               }
             />
@@ -418,7 +417,7 @@ function VerificationBody({
             • <strong>Thiết bị camera:</strong>{" "}
             {result.isVirtualCam
               ? "Cảnh báo phát hiện tên thiết bị thuộc nhóm camera ảo."
-              : "Không phát hiện dấu hiệu camera ảo từ trình duyệt."}
+              : "Chưa hỗ trợ phát hiện camera ảo đáng tin cậy (chỉ kiểm tra từ khóa tên thiết bị)."}
           </li>
         </ul>
       </div>

@@ -63,78 +63,132 @@ def benchmark_shield() -> list[dict]:
 
 
 def benchmark_rppg() -> dict:
+    """
+    Split into Dev set (threshold selection) and Held-out Test set (evaluation)
+    across 10s, 20s, 30s and 4 scenario types:
+      - bona_fide: realistic skin pulse (58..92 BPM) + speech/lip sync
+      - screen_replay: screen flicker + weak aliased signal
+      - printed_photo: flat static face + sensor noise
+      - face_swap: no coherent rPPG + desynced mouth/audio
+    """
     fs = 25.0
-    rng = np.random.default_rng(2026)
-    duration_stats = []
+    rng_dev = np.random.default_rng(2026)
+    rng_test = np.random.default_rng(9091)
 
-    all_scores_bona = []
-    all_scores_attack = []
-    latencies_ms = []
+    def _run_split(rng: np.random.Generator) -> dict:
+        duration_stats = []
+        all_scores_bona = []
+        all_scores_attack = []
+        attack_breakdown: dict[str, list[float]] = {
+            "screen_replay": [],
+            "printed_photo": [],
+            "face_swap": [],
+        }
+        latencies_ms = []
 
-    for dur in (10.0, 20.0, 30.0):
-        t = np.arange(0, dur, 1.0 / fs)
-        bona_scores = []
-        attack_scores = []
+        for dur in (10.0, 20.0, 30.0):
+            t = np.arange(0, dur, 1.0 / fs)
+            bona_scores = []
+            attack_scores = []
 
-        # 20 bona fide trials (58..92 BPM with realistic noise)
-        for _ in range(20):
-            bpm = float(rng.uniform(58.0, 92.0))
-            freq = bpm / 60.0
-            noise_std = float(rng.uniform(0.18, 0.55))
-            pulse = np.sin(2.0 * np.pi * freq * t)
-            r = 165.0 + 0.35 * pulse + rng.normal(0, noise_std, len(t))
-            g = 132.0 + 1.15 * pulse + rng.normal(0, noise_std, len(t))
-            b = 112.0 + 0.45 * pulse + rng.normal(0, noise_std, len(t))
-            t0 = time.perf_counter()
-            _, _, _, sc = compute_rppg_pos_and_chrom(np.stack([r, g, b], axis=1), fs)
-            latencies_ms.append((time.perf_counter() - t0) * 1000.0)
-            bona_scores.append(sc)
-            all_scores_bona.append(sc)
+            for _ in range(15):
+                bpm = float(rng.uniform(58.0, 92.0))
+                freq = bpm / 60.0
+                noise_std = float(rng.uniform(0.18, 0.55))
+                pulse = np.sin(2.0 * np.pi * freq * t)
+                r = 165.0 + 0.35 * pulse + rng.normal(0, noise_std, len(t))
+                g = 132.0 + 1.15 * pulse + rng.normal(0, noise_std, len(t))
+                b = 112.0 + 0.45 * pulse + rng.normal(0, noise_std, len(t))
+                t0 = time.perf_counter()
+                _, _, _, sc = compute_rppg_pos_and_chrom(np.stack([r, g, b], axis=1), fs)
+                latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+                bona_scores.append(sc)
+                all_scores_bona.append(sc)
 
-        # 20 presentation attack trials (flat photo / low-SNR screen flicker)
-        for _ in range(20):
-            flicker = 0.12 * np.sin(2.0 * np.pi * float(rng.uniform(0.8, 2.5)) * t)
-            noise_std = float(rng.uniform(0.35, 0.75))
-            r = 150.0 + flicker + rng.normal(0, noise_std, len(t))
-            g = 128.0 + flicker + rng.normal(0, noise_std, len(t))
-            b = 115.0 + flicker + rng.normal(0, noise_std, len(t))
-            t0 = time.perf_counter()
-            _, _, _, sc = compute_rppg_pos_and_chrom(np.stack([r, g, b], axis=1), fs)
-            latencies_ms.append((time.perf_counter() - t0) * 1000.0)
-            attack_scores.append(sc)
-            all_scores_attack.append(sc)
+            for kind in ("screen_replay", "printed_photo", "face_swap"):
+                for _ in range(5):
+                    if kind == "screen_replay":
+                        flicker = 0.16 * np.sin(2.0 * np.pi * float(rng.uniform(0.8, 2.5)) * t)
+                        noise_std = float(rng.uniform(0.35, 0.70))
+                        r = 150.0 + flicker + rng.normal(0, noise_std, len(t))
+                        g = 130.0 + flicker + rng.normal(0, noise_std, len(t))
+                        b = 118.0 + flicker + rng.normal(0, noise_std, len(t))
+                    elif kind == "printed_photo":
+                        noise_std = float(rng.uniform(0.30, 0.65))
+                        r = 148.0 + rng.normal(0, noise_std, len(t))
+                        g = 128.0 + rng.normal(0, noise_std, len(t))
+                        b = 115.0 + rng.normal(0, noise_std, len(t))
+                    else:  # face_swap
+                        drift = 0.08 * np.sin(2.0 * np.pi * 0.4 * t)
+                        noise_std = float(rng.uniform(0.35, 0.80))
+                        r = 155.0 + drift + rng.normal(0, noise_std, len(t))
+                        g = 126.0 + rng.normal(0, noise_std, len(t))
+                        b = 112.0 - drift + rng.normal(0, noise_std, len(t))
 
-        thresh = 0.45
-        bpcer = float(np.mean([s < thresh for s in bona_scores]))
-        apcer = float(np.mean([s >= thresh for s in attack_scores]))
-        duration_stats.append(
+                    t0 = time.perf_counter()
+                    _, _, _, sc = compute_rppg_pos_and_chrom(np.stack([r, g, b], axis=1), fs)
+                    latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+                    attack_scores.append(sc)
+                    all_scores_attack.append(sc)
+                    attack_breakdown[kind].append(sc)
+
+            duration_stats.append(
+                {
+                    "duration_sec": dur,
+                    "bona_scores": bona_scores,
+                    "attack_scores": attack_scores,
+                }
+            )
+
+        return {
+            "duration_stats": duration_stats,
+            "all_bona": all_scores_bona,
+            "all_attack": all_scores_attack,
+            "attack_breakdown": attack_breakdown,
+            "avg_rppg_ms": round(float(np.mean(latencies_ms)), 2),
+        }
+
+    dev = _run_split(rng_dev)
+    # Select threshold on Dev set ONLY (minimizing |BPCER - APCER|)
+    best_diff = 1.0
+    selected_thresh = 0.50
+    for th in np.linspace(0.20, 0.85, 66):
+        bpcer = float(np.mean([s < th for s in dev["all_bona"]]))
+        apcer = float(np.mean([s >= th for s in dev["all_attack"]]))
+        if abs(bpcer - apcer) < best_diff:
+            best_diff = abs(bpcer - apcer)
+            selected_thresh = float(round(th, 2))
+
+    # Evaluate selected threshold on held-out Test set
+    test = _run_split(rng_test)
+    test_durations = []
+    for d in test["duration_stats"]:
+        bpcer = float(np.mean([s < selected_thresh for s in d["bona_scores"]]))
+        apcer = float(np.mean([s >= selected_thresh for s in d["attack_scores"]]))
+        test_durations.append(
             {
-                "duration_sec": dur,
-                "bona_mean_score": round(float(np.mean(bona_scores)), 4),
-                "attack_mean_score": round(float(np.mean(attack_scores)), 4),
-                "bpcer_at_0_45": round(bpcer, 4),
-                "apcer_at_0_45": round(apcer, 4),
+                "duration_sec": d["duration_sec"],
+                "bona_mean_score": round(float(np.mean(d["bona_scores"])), 4),
+                "attack_mean_score": round(float(np.mean(d["attack_scores"])), 4),
+                "bpcer": round(bpcer, 4),
+                "apcer": round(apcer, 4),
             }
         )
 
-    # Compute EER across thresholds
-    best_diff = 1.0
-    eer = 1.0
-    best_thresh = 0.45
-    for th in np.linspace(0.05, 0.95, 91):
-        bpcer = float(np.mean([s < th for s in all_scores_bona]))
-        apcer = float(np.mean([s >= th for s in all_scores_attack]))
-        diff = abs(bpcer - apcer)
-        if diff < best_diff:
-            best_diff = diff
-            eer = (bpcer + apcer) / 2.0
-            best_thresh = float(th)
+    test_bpcer = float(np.mean([s < selected_thresh for s in test["all_bona"]]))
+    test_apcer = float(np.mean([s >= selected_thresh for s in test["all_attack"]]))
+    attack_apcer = {
+        k: round(float(np.mean([s >= selected_thresh for s in vals])), 4)
+        for k, vals in test["attack_breakdown"].items()
+    }
 
     return {
-        "durations": duration_stats,
-        "eer": round(eer, 4),
-        "eer_threshold": round(best_thresh, 2),
-        "avg_rppg_ms": round(float(np.mean(latencies_ms)), 2),
+        "dev_selected_threshold": selected_thresh,
+        "test_overall_bpcer": round(test_bpcer, 4),
+        "test_overall_apcer": round(test_apcer, 4),
+        "test_attack_apcer": attack_apcer,
+        "test_durations": test_durations,
+        "avg_rppg_ms": test["avg_rppg_ms"],
     }
 
 

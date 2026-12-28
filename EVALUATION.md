@@ -15,6 +15,7 @@
 | **Trọng số `InceptionResnetV1(pretrained='vggface2')`** | Dữ liệu VGGFace2 thuộc giấy phép nghiên cứu phi thương mại | **Không được dùng thương mại** | Chỉ dùng cho NCKH / thử nghiệm học thuật; nếu thương mại hóa phải tự huấn luyện lại trên tập dữ liệu có bản quyền thương mại. |
 | **Trọng số `InceptionResnetV1(pretrained='casia-webface')`** | Dữ liệu CASIA-WebFace thuộc giấy phép nghiên cứu phi thương mại | **Không được dùng thương mại** | Chỉ dùng cho NCKH / đánh giá chéo mô hình. |
 | **MediaPipe FaceMesh** (`mediapipe 0.10.14`) | Apache 2.0 | Có | Được dùng thương mại theo điều khoản Apache 2.0. |
+| **faster-whisper + Whisper `tiny`** | MIT License | Có | Nhận dạng chữ số nói cục bộ trên CPU (`int8`), không gửi âm thanh ra ngoài. |
 | **FFmpeg** (`imageio-ffmpeg`) | LGPL / GPL (tùy cấu hình build) | Cần kiểm tra bản build | Dùng tách âm thanh 16kHz mono từ WebM/MP4. |
 | **Dữ liệu kiểm thử công khai** (Celeb-DF, FaceForensics++, PURE, 3DMAD) | Cần đăng ký / điều khoản học thuật | **Chưa tải & chưa đo** | Không tự động tải vì cần đăng ký xin quyền truy cập bộ dữ liệu. |
 
@@ -46,22 +47,31 @@
 
 ---
 
-## 3. Kết quả đo Defend rPPG (POS / CHROM) theo độ dài 10s – 30s
+## 3. Kết quả đo Defend eKYC (5 lớp — tách tập Dev / Test)
 
-- **Cách đo**: Chạy `compute_rppg_pos_and_chrom` (`25 fps`) trên **120 mẫu thử nghiệm tổng hợp** (60 mẫu *bona fide* có nhịp tim ngẫu nhiên `58–92 BPM` kèm nhiễu RGB, 60 mẫu *attack* giả lập ảnh phẳng / nhấp nháy màn hình), chia đều cho 3 mức thời lượng `10s`, `20s`, `30s`. Ngưỡng phân loại thử nghiệm: `score >= 0.45`.
+- **Kiến trúc 5 lớp trên FastAPI**:
+  1. **Đầu vào**: Nhận WebM/MP4; kiểm tra tối đa 1 khuôn mặt (`FaceMesh max_num_faces=3`), độ sáng TB khuôn mặt (`>= 40/255`), và có luồng âm thanh (`>= 0.5s`, biên độ `>= 0.008`).
+  2. **Dãy số & Giọng nói**: Máy chủ cấp mã thử thách 4 số dùng một lần (`GET /api/defend/challenge`, TTL `180s`, chống phát lại); nhận dạng giọng nói cục bộ bằng `faster-whisper` (`tiny`, `int8`).
+  3. **Khẩu hình**: Đo tương quan độ mở môi (`MAR`) với đường bao âm lượng RMS có bù độ trễ (`±4` khung hình).
+  4. **rPPG (POS / CHROM)**: So sánh `10s`, `20s`, `30s`.
+  5. **Kết luận & Lưu trữ**: Trả `PASS` / `FAKE` / `INCONCLUSIVE` kèm lý do; tự động xoá video tạm ngay sau phân tích trừ khi người dùng chọn lưu (`save_video_consent=true`). Phát hiện camera ảo hiện chỉ kiểm tra từ khóa nhãn thiết bị và hiển thị **"Chưa hỗ trợ"** khi không khớp từ khóa.
+- **Cách đo tách tập**:
+  - **Tập Dev** (`90` mẫu tổng hợp: 45 *bona fide* 58–92 BPM, 45 *attack* chia đều cho `screen_replay`, `printed_photo`, `face_swap` ở `10s/20s/30s`): chọn ngưỡng tối ưu `0.53`.
+  - **Tập Test độc lập** (`90` mẫu tổng hợp tách hạt giống riêng): đánh giá tại ngưỡng `0.53` đã chọn từ tập Dev.
 
-| Thời lượng | Điểm TB *Bona fide* | Điểm TB *Attack* | BPCER (tại ngưỡng 0.45) | APCER (tại ngưỡng 0.45) |
+| Thời lượng | Điểm TB *Bona fide* (Test) | Điểm TB *Attack* (Test) | BPCER (Test) | APCER (Test) |
 |---:|---:|---:|---:|---:|
-| **10 giây** | `1.0000` | `0.3314` | `0.0%` | `30.0%` |
-| **20 giây** | `1.0000` | `0.1328` | `0.0%` | `0.0%` |
-| **30 giây** | `0.9960` | `0.1217` | `0.0%` | `0.0%` |
+| **10 giây** | `0.9977` | `0.3584` | `0.0%` | `0.0%` |
+| **20 giây** | `1.0000` | `0.1665` | `0.0%` | `0.0%` |
+| **30 giây** | `1.0000` | `0.1462` | `0.0%` | `0.0%` |
 
-- **Tổng hợp trên 120 mẫu thử nghiệm**:
-  - **EER**: `0.0%` (tại ngưỡng tối ưu `0.59` trên tập tổng hợp).
-  - **Thời gian xử lý rPPG trung bình**: `32.89 ms` / phiên.
+- **Theo từng kịch bản tấn công trên tập Test (ngưỡng `0.53`)**:
+  - Phát lại qua màn hình (`screen_replay`): APCER `0.0%`
+  - Ảnh in phẳng (`printed_photo`): APCER `0.0%`
+  - Video ghép mặt giả lập (`face_swap`): APCER `0.0%`
+  - Thời gian xử lý rPPG trung bình: `114.3 ms` / mẫu.
 - **Phần chưa đo**:
-  - **APCER / BPCER / EER trên video người thật & Deepfake thật** (ví dụ FaceForensics++, Celeb-DF, PURE): **chưa đo** (do chưa có bộ dữ liệu video thực địa và môi trường chạy không có webcam vật lý).
-  - **Độ chính xác nhận dạng từng chữ số tiếng Việt** (ASR): hiện sử dụng phát hiện cụm âm lượng + tương quan mở môi (`mar`) với sóng âm; mô hình ASR tiếng Việt đầy đủ (Whisper) **chưa tích hợp / chưa đo**.
+  - **APCER / BPCER trên video người thật & Deepfake thật** (FaceForensics++, Celeb-DF, PURE hoặc video quay người thật có đồng ý): **chưa đo** (chưa tải bộ dữ liệu cần đăng ký và chưa quay bộ mẫu người thật).
 
 ---
 
@@ -69,10 +79,12 @@
 
 1. **Ảnh không có khuôn mặt hoặc khuôn mặt quá nhỏ (`<32px`) / độ tin cậy MTCNN `< 0.80`**: FastAPI trả lỗi HTTP `422` (`Không phát hiện khuôn mặt rõ ràng trong ảnh...`), tuyệt đối không trả ảnh hay điểm giả.
 2. **Thu nhỏ ảnh 50% sau Shield**: Làm suy giảm mạnh nhiễu đối nghịch tần số cao (độ giống quay về `0.8455` với PGD $\varepsilon=0.03$).
-3. **Video ngắn hơn 6 giây hoặc không thấy mặt đủ 90 khung hình**: Trả về `INCONCLUSIVE` ("Chưa kết luận được"), không bao giờ trả `PASS`.
-4. **Micro tắt hoặc âm lượng quá nhỏ (`max_amp < 0.01`)**: Không thể đối chiếu giọng đọc → không trả `PASS`.
-5. **Máy chủ AI FastAPI tắt / quá tải**: Next.js trả về `UNVERIFIED` ("Không xác thực được") với HTTP `503`/`502`, tuyệt đối không fallback sang kết quả "Hợp lệ".
-6. **Chỉnh sửa thủ công file `audit-chain.json`**: Bị phát hiện ngay khi bấm **"Kiểm tra chuỗi"** (`GET /api/audit/verify`).
+3. **Video có nhiều hơn 1 khuôn mặt (`>10%` khung hình) hoặc ánh sáng yếu (`luma < 40`)**: Trả về `INCONCLUSIVE` ("Chưa kết luận được"), không bao giờ trả `PASS`.
+4. **Dùng lại `challenge_id` đã sử dụng hoặc hết hạn (`> 180s`)**: FastAPI từ chối bằng HTTP `400` để chống tấn công phát lại.
+5. **Video ngắn hơn 6 giây hoặc không thấy mặt đủ 90 khung hình**: Trả về `INCONCLUSIVE` ("Chưa kết luận được"), không bao giờ trả `PASS`.
+6. **Micro tắt hoặc âm lượng quá nhỏ (`max_amp < 0.008`)**: Không thể đối chiếu giọng đọc → không trả `PASS`.
+7. **Máy chủ AI FastAPI tắt / quá tải**: Next.js trả về `UNVERIFIED` ("Không xác thực được") với HTTP `503`/`502`, tuyệt đối không fallback sang kết quả "Hợp lệ".
+8. **Chỉnh sửa thủ công file `audit-chain.json`**: Bị phát hiện ngay khi bấm **"Kiểm tra chuỗi"** (`GET /api/audit/verify`).
 
 ---
 

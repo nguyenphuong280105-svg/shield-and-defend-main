@@ -11,4 +11,5 @@ scipy>=1.13.0
 opencv-python>=4.10.0
 mediapipe==0.10.14
 imageio-ffmpeg>=0.5.1
+faster-whisper>=1.1.0
 pytest>=8.0.0

@@ -5,7 +5,7 @@ from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
-from .defend_engine import defend_engine
+from .defend_engine import challenge_store, defend_engine
 from .shield_engine import shield_engine
 
 app = FastAPI(
@@ -77,18 +77,30 @@ async def protect_image(
     }
 
 
+@app.get("/api/defend/challenge")
+def issue_challenge():
+    return challenge_store.issue(digits=4)
+
+
 @app.post("/api/defend/verify")
 async def verify_ekyc(
     challenge_code: str = Form(...),
+    challenge_id: str | None = Form(None),
     device_info: str = Form("Web"),
     is_virtual_cam_hint: bool = Form(False),
     duration_sec: float | None = Form(None),
+    save_video_consent: bool = Form(False),
     video: UploadFile = File(...),
 ):
     if not challenge_code.isdigit() or not (4 <= len(challenge_code) <= 6):
         raise HTTPException(
             status_code=400, detail="challenge_code phải gồm 4-6 chữ số."
         )
+
+    if challenge_id:
+        ok, err_msg = challenge_store.consume(challenge_id, challenge_code)
+        if not ok:
+            raise HTTPException(status_code=400, detail=err_msg)
 
     video_bytes = await video.read()
     if not video_bytes:
@@ -103,6 +115,7 @@ async def verify_ekyc(
         challenge_code=challenge_code,
         is_virtual_cam_hint=is_virtual_cam_hint,
         duration_hint_sec=duration_sec,
+        save_video_consent=save_video_consent,
     )
 
     return {
@@ -117,6 +130,7 @@ async def verify_ekyc(
         "is_virtual_cam": out.is_virtual_cam,
         "duration_sec": out.duration_sec,
         "processing_ms": out.processing_ms,
+        "video_retained": out.video_retained,
         "hash_id": out.hash_id,
         "reason": out.reason,
         "challenge_code": challenge_code,
