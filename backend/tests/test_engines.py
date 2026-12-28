@@ -1,10 +1,16 @@
 import asyncio
+import base64
+import io
+from pathlib import Path
 
 import httpx
 import numpy as np
+from PIL import Image
 
 from app.defend_engine import compute_rppg_pos_and_chrom
 from app.main import app
+
+FIXTURE_PORTRAIT = Path(__file__).resolve().parent / "fixtures" / "portrait_test.png"
 
 
 def _request(method: str, url: str, **kwargs) -> httpx.Response:
@@ -73,3 +79,66 @@ def test_shield_rejects_invalid_epsilon():
         files={"image": ("test.png", b"dummy", "image/png")},
     )
     assert res.status_code == 400
+
+
+def test_shield_rejects_image_without_face():
+    blank = Image.new("RGB", (256, 256), (120, 120, 120))
+    buf = io.BytesIO()
+    blank.save(buf, format="PNG")
+
+    res = _request(
+        "POST",
+        "/api/shield/protect",
+        data={"epsilon": "0.03", "method": "FGSM"},
+        files={"image": ("blank.png", buf.getvalue(), "image/png")},
+    )
+    assert res.status_code == 422
+    body = res.json()
+    assert "khuôn mặt" in body["detail"].lower()
+    assert "protected_image_url" not in body
+
+
+def test_shield_fgsm_preserves_resolution_and_measures_cross_model():
+    img_bytes = FIXTURE_PORTRAIT.read_bytes()
+    orig_im = Image.open(io.BytesIO(img_bytes))
+
+    res = _request(
+        "POST",
+        "/api/shield/protect",
+        data={"epsilon": "0.03", "method": "FGSM"},
+        files={"image": ("portrait.png", img_bytes, "image/png")},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["face_detected"] is True
+    assert body["method"] == "FGSM"
+    assert body["original_width"] == orig_im.width
+    assert body["original_height"] == orig_im.height
+    assert 0.0 <= body["evasion_score"] <= 1.0
+    assert 0.0 <= body["jpeg_evasion_score"] <= 1.0
+    assert 0.0 <= body["resize_evasion_score"] <= 1.0
+    assert -1.0 <= body["similarity_before"] <= 1.0
+    assert -1.0 <= body["similarity_after_jpeg"] <= 1.0
+    assert -1.0 <= body["similarity_after_resize"] <= 1.0
+    assert body["psnr"] > 25.0
+    assert 0.0 < body["ssim"] <= 1.0
+
+    b64 = body["protected_image_url"].split(",", 1)[1]
+    out_im = Image.open(io.BytesIO(base64.b64decode(b64)))
+    assert out_im.size == orig_im.size
+
+
+def test_shield_pgd_runs_and_returns_valid_metrics():
+    img_bytes = FIXTURE_PORTRAIT.read_bytes()
+    res = _request(
+        "POST",
+        "/api/shield/protect",
+        data={"epsilon": "0.03", "method": "PGD"},
+        files={"image": ("portrait.png", img_bytes, "image/png")},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["method"] == "PGD"
+    assert body["face_detected"] is True
+    assert body["psnr"] > 25.0
+    assert 0.0 <= body["resize_evasion_score"] <= 1.0

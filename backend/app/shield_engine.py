@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -22,6 +23,10 @@ class ShieldOutput:
     protected_data_url: str
     evasion_score: float
     jpeg_evasion_score: float
+    resize_evasion_score: float
+    similarity_before: float
+    similarity_after_jpeg: float
+    similarity_after_resize: float
     psnr: float
     ssim: float
     hash_id: str
@@ -30,6 +35,8 @@ class ShieldOutput:
     surrogate_model: str
     transfer_model: str
     face_detected: bool
+    original_width: int
+    original_height: int
     processing_ms: int
     note: str
 
@@ -78,30 +85,65 @@ class ShieldEngine:
             for p in self._transfer.parameters():
                 p.requires_grad_(False)
 
-    def _detect_face_box(self, pil_img: Image.Image) -> tuple[tuple[int, int, int, int], bool]:
-        assert self._mtcnn is not None
-        w, h = pil_img.size
-        boxes, _ = self._mtcnn.detect(pil_img)
-        if boxes is not None and len(boxes) > 0:
-            x1, y1, x2, y2 = [int(round(v)) for v in boxes[0]]
-            pad_w = int((x2 - x1) * 0.12)
-            pad_h = int((y2 - y1) * 0.12)
-            x1 = max(0, x1 - pad_w)
-            y1 = max(0, y1 - pad_h)
-            x2 = min(w, x2 + pad_w)
-            y2 = min(h, y2 + pad_h)
-            if x2 - x1 >= 32 and y2 - y1 >= 32:
-                return (x1, y1, x2, y2), True
+    def _detect_face_and_angle(
+        self, pil_img: Image.Image
+    ) -> tuple[tuple[int, int, int, int], float]:
+        """Detect face box & eye-alignment angle in original image coordinates.
 
-        side = int(min(w, h) * 0.72)
-        cx, cy = w // 2, h // 2
-        half = max(16, side // 2)
-        return (
-            max(0, cx - half),
-            max(0, cy - half),
-            min(w, cx + half),
-            min(h, cy + half),
-        ), False
+        Raises ValueError if no clear face is found (never falls back to fake/center crop).
+        """
+        assert self._mtcnn is not None
+        orig_w, orig_h = pil_img.size
+
+        # Detect on a capped copy for speed, then map coordinates back to original resolution
+        scale = 1.0
+        det_img = pil_img
+        if max(orig_w, orig_h) > 1024:
+            scale = 1024.0 / float(max(orig_w, orig_h))
+            det_img = pil_img.resize(
+                (max(1, int(round(orig_w * scale))), max(1, int(round(orig_h * scale)))),
+                Image.Resampling.BILINEAR,
+            )
+
+        boxes, probs, landmarks = self._mtcnn.detect(det_img, landmarks=True)
+        if (
+            boxes is None
+            or len(boxes) == 0
+            or probs is None
+            or probs[0] is None
+            or float(probs[0]) < 0.80
+        ):
+            raise ValueError(
+                "Không phát hiện khuôn mặt rõ ràng trong ảnh. Vui lòng dùng ảnh chân dung nhìn thẳng."
+            )
+
+        bx1, by1, bx2, by2 = [float(v) / scale for v in boxes[0]]
+        bw = bx2 - bx1
+        bh = by2 - by1
+        if bw < 32 or bh < 32:
+            raise ValueError(
+                "Khuôn mặt trong ảnh quá nhỏ (<32px) để xử lý bảo vệ."
+            )
+
+        pad_w = int(bw * 0.14)
+        pad_h = int(bh * 0.14)
+        x1 = max(0, int(round(bx1)) - pad_w)
+        y1 = max(0, int(round(by1)) - pad_h)
+        x2 = min(orig_w, int(round(bx2)) + pad_w)
+        y2 = min(orig_h, int(round(by2)) + pad_h)
+
+        angle_rad = 0.0
+        if landmarks is not None and len(landmarks) > 0 and landmarks[0] is not None:
+            pts = landmarks[0]
+            left_eye = pts[0]
+            right_eye = pts[1]
+            dx = float(right_eye[0] - left_eye[0])
+            dy = float(right_eye[1] - left_eye[1])
+            if abs(dx) > 1e-3:
+                # Clamp roll correction to +/-35 degrees to avoid extreme distortion
+                angle_rad = max(-0.61, min(0.61, math.atan2(dy, dx)))
+
+        return (x1, y1, x2, y2), angle_rad
 
     @staticmethod
     def _pil_to_tensor(pil_img: Image.Image, device: torch.device) -> torch.Tensor:
@@ -122,16 +164,42 @@ class ShieldEngine:
         return Image.fromarray(arr_u8, mode="RGB")
 
     @staticmethod
-    def _extract_face_160(
-        img_tensor: torch.Tensor, box: tuple[int, int, int, int]
+    def _align_roi_to_160(
+        roi_tensor: torch.Tensor, angle_rad: float
     ) -> torch.Tensor:
-        x1, y1, x2, y2 = box
-        crop = img_tensor[:, :, y1:y2, x1:x2]
-        resized = F.interpolate(
-            crop, size=(160, 160), mode="bilinear", align_corners=False
-        )
+        """Differentiable eye-level affine alignment + resize to 160x160 for FaceNet."""
+        if abs(angle_rad) > 0.015:
+            cos_a = math.cos(-angle_rad)
+            sin_a = math.sin(-angle_rad)
+            theta = torch.tensor(
+                [[[cos_a, -sin_a, 0.0], [sin_a, cos_a, 0.0]]],
+                dtype=roi_tensor.dtype,
+                device=roi_tensor.device,
+            )
+            grid = F.affine_grid(theta, size=(1, 3, 160, 160), align_corners=False)
+            aligned = F.grid_sample(
+                roi_tensor, grid, mode="bilinear", padding_mode="border", align_corners=False
+            )
+        else:
+            aligned = F.interpolate(
+                roi_tensor, size=(160, 160), mode="bilinear", align_corners=False
+            )
         # InceptionResnetV1 expects (x - 0.5) / 0.5 => [-1, 1]
-        return (resized - 0.5) * 2.0
+        return (aligned - 0.5) * 2.0
+
+    @staticmethod
+    def _build_feather_mask(
+        height: int, width: int, device: torch.device
+    ) -> torch.Tensor:
+        border = max(4, min(16, min(height, width) // 10))
+        y = torch.ones(height, device=device)
+        x = torch.ones(width, device=device)
+        ramp = torch.linspace(0.0, 1.0, border, device=device)
+        y[:border] = ramp
+        y[-border:] = ramp.flip(0)
+        x[:border] = ramp
+        x[-border:] = ramp.flip(0)
+        return (y[:, None] * x[None, :]).unsqueeze(0).unsqueeze(0)
 
     def protect(
         self,
@@ -144,61 +212,79 @@ class ShieldEngine:
         assert self._surrogate is not None and self._transfer is not None
 
         pil_orig = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-        # Cap max dimension at 1024px for responsive CPU/GPU latency
-        if max(pil_orig.size) > 1024:
-            pil_orig.thumbnail((1024, 1024), Image.Resampling.BILINEAR)
+        orig_w, orig_h = pil_orig.size
 
-        box, face_detected = self._detect_face_box(pil_orig)
-        x_orig = self._pil_to_tensor(pil_orig, self._device)
+        # Detect face & eye angle on full-resolution image (raises ValueError if no face)
+        box, angle_rad = self._detect_face_and_angle(pil_orig)
+        x1, y1, x2, y2 = box
+
+        # Extract only the face ROI at original resolution so background is untouched
+        pil_roi_orig = pil_orig.crop((x1, y1, x2, y2))
+        roi_orig = self._pil_to_tensor(pil_roi_orig, self._device)
 
         with torch.no_grad():
-            face_orig = self._extract_face_160(x_orig, box)
+            face_orig = self._align_roi_to_160(roi_orig, angle_rad)
             emb_surr_orig = F.normalize(self._surrogate(face_orig), dim=1)
             emb_trans_orig = F.normalize(self._transfer(face_orig), dim=1)
 
         if method == "FGSM":
-            x_adv = x_orig.clone().detach().requires_grad_(True)
-            face_adv = self._extract_face_160(x_adv, box)
+            # Add tiny 1e-3 jitter so gradient of 1 - cos_sim(f(x), f(x0)) is non-zero at x=x0
+            jitter = torch.empty_like(roi_orig).uniform_(-1e-3, 1e-3)
+            roi_adv = torch.clamp(roi_orig + jitter, 0.0, 1.0).detach().requires_grad_(True)
+            face_adv = self._align_roi_to_160(roi_adv, angle_rad)
             emb_adv = F.normalize(self._surrogate(face_adv), dim=1)
-            # Maximize identity embedding drift (1 - cosine_similarity)
             loss = 1.0 - F.cosine_similarity(emb_adv, emb_surr_orig).mean()
             loss.backward()
-            grad = x_adv.grad.detach()
-            x_adv = torch.clamp(x_orig + epsilon * grad.sign(), 0.0, 1.0).detach()
+            grad = roi_adv.grad.detach()
+            delta = epsilon * grad.sign()
         else:
-            # PGD-10 (L-infinity)
+            # PGD-10 (L-infinity) on aligned face ROI
             steps = 10
             alpha = epsilon / 4.0
-            delta = torch.empty_like(x_orig).uniform_(-epsilon, epsilon)
-            x_adv = torch.clamp(x_orig + delta, 0.0, 1.0).detach()
+            init_delta = torch.empty_like(roi_orig).uniform_(-epsilon, epsilon)
+            roi_adv = torch.clamp(roi_orig + init_delta, 0.0, 1.0).detach()
             for _ in range(steps):
-                x_adv.requires_grad_(True)
-                face_adv = self._extract_face_160(x_adv, box)
+                roi_adv.requires_grad_(True)
+                face_adv = self._align_roi_to_160(roi_adv, angle_rad)
                 emb_adv = F.normalize(self._surrogate(face_adv), dim=1)
                 loss = 1.0 - F.cosine_similarity(emb_adv, emb_surr_orig).mean()
                 loss.backward()
-                grad = x_adv.grad.detach()
-                x_adv = x_adv.detach() + alpha * grad.sign()
-                delta = torch.clamp(x_adv - x_orig, -epsilon, epsilon)
-                x_adv = torch.clamp(x_orig + delta, 0.0, 1.0).detach()
+                grad = roi_adv.grad.detach()
+                roi_adv = roi_adv.detach() + alpha * grad.sign()
+                delta = torch.clamp(roi_adv - roi_orig, -epsilon, epsilon)
+                roi_adv = torch.clamp(roi_orig + delta, 0.0, 1.0).detach()
+            delta = roi_adv - roi_orig
 
-        pil_adv = self._tensor_to_pil(x_adv)
+        # Feather edges so pasted face ROI blends seamlessly into full-res original image
+        feather = self._build_feather_mask(
+            roi_orig.shape[2], roi_orig.shape[3], self._device
+        )
+        roi_final = torch.clamp(roi_orig + delta * feather, 0.0, 1.0).detach()
+        pil_roi_adv = self._tensor_to_pil(roi_final)
 
-        # Measure real PSNR & SSIM
+        pil_adv = pil_orig.copy()
+        pil_adv.paste(pil_roi_adv, (x1, y1))
+
+        # Measure real PSNR & SSIM across the full original-resolution image
         orig_np = np.asarray(pil_orig, dtype=np.uint8)
         adv_np = np.asarray(pil_adv, dtype=np.uint8)
-        psnr_val = float(peak_signal_noise_ratio(orig_np, adv_np, data_range=255))
+        if np.array_equal(orig_np, adv_np):
+            psnr_val = 100.0
+        else:
+            psnr_val = float(peak_signal_noise_ratio(orig_np, adv_np, data_range=255))
+            if not math.isfinite(psnr_val):
+                psnr_val = 100.0
         ssim_val = float(
             structural_similarity(orig_np, adv_np, channel_axis=2, data_range=255)
         )
 
-        # Cross-model transfer evaluation BEFORE JPEG compression
+        # Cross-model transfer evaluation (CASIA-WebFace) BEFORE JPEG / Resize
         with torch.no_grad():
-            x_adv_clean = self._pil_to_tensor(pil_adv, self._device)
+            roi_clean = self._pil_to_tensor(pil_adv.crop((x1, y1, x2, y2)), self._device)
             emb_trans_adv = F.normalize(
-                self._transfer(self._extract_face_160(x_adv_clean, box)), dim=1
+                self._transfer(self._align_roi_to_160(roi_clean, angle_rad)), dim=1
             )
-            cos_before_jpeg = float(
+            cos_before = float(
                 F.cosine_similarity(emb_trans_orig, emb_trans_adv).item()
             )
 
@@ -207,18 +293,33 @@ class ShieldEngine:
         pil_adv.save(jpeg_buf, format="JPEG", quality=85)
         pil_jpeg = Image.open(io.BytesIO(jpeg_buf.getvalue())).convert("RGB")
         with torch.no_grad():
-            x_adv_jpeg = self._pil_to_tensor(pil_jpeg, self._device)
+            roi_jpeg = self._pil_to_tensor(pil_jpeg.crop((x1, y1, x2, y2)), self._device)
             emb_trans_jpeg = F.normalize(
-                self._transfer(self._extract_face_160(x_adv_jpeg, box)), dim=1
+                self._transfer(self._align_roi_to_160(roi_jpeg, angle_rad)), dim=1
             )
             cos_after_jpeg = float(
                 F.cosine_similarity(emb_trans_orig, emb_trans_jpeg).item()
             )
 
-        # Convert cosine similarity drop into bounded evasion score [0, 1]
-        # (cos <= 0.35 indicates strong identity mismatch on FaceNet)
-        evasion_score = float(np.clip((1.0 - cos_before_jpeg) / 1.3, 0.0, 1.0))
+        # Cross-model transfer evaluation AFTER downscaling (50% scale)
+        down_w = max(64, orig_w // 2)
+        down_h = max(64, orig_h // 2)
+        pil_down = pil_adv.resize((down_w, down_h), Image.Resampling.BILINEAR)
+        pil_restored = pil_down.resize((orig_w, orig_h), Image.Resampling.BILINEAR)
+        with torch.no_grad():
+            roi_resized = self._pil_to_tensor(
+                pil_restored.crop((x1, y1, x2, y2)), self._device
+            )
+            emb_trans_resized = F.normalize(
+                self._transfer(self._align_roi_to_160(roi_resized, angle_rad)), dim=1
+            )
+            cos_after_resize = float(
+                F.cosine_similarity(emb_trans_orig, emb_trans_resized).item()
+            )
+
+        evasion_score = float(np.clip((1.0 - cos_before) / 1.3, 0.0, 1.0))
         jpeg_evasion_score = float(np.clip((1.0 - cos_after_jpeg) / 1.3, 0.0, 1.0))
+        resize_evasion_score = float(np.clip((1.0 - cos_after_resize) / 1.3, 0.0, 1.0))
 
         png_buf = io.BytesIO()
         pil_adv.save(png_buf, format="PNG", compress_level=3)
@@ -230,17 +331,21 @@ class ShieldEngine:
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
 
         note = (
-            f"Tạo nhiễu {method} trên InceptionResnetV1 (VGGFace2) và kiểm chứng chéo "
-            f"trên InceptionResnetV1 (CASIA-WebFace) trước/sau nén JPEG Q=85."
+            f"Căn chỉnh khuôn mặt MTCNN ({orig_w}×{orig_h}), tạo nhiễu {method} trên "
+            f"InceptionResnetV1 (VGGFace2) và đo chéo trên InceptionResnetV1 (CASIA-WebFace): "
+            f"giống gốc {cos_before:.3f}, sau JPEG Q=85: {cos_after_jpeg:.3f}, "
+            f"sau thu nhỏ 50%: {cos_after_resize:.3f}."
         )
-        if not face_detected:
-            note += " (Không phát hiện rõ khuôn mặt bằng MTCNN, đã áp dụng trên vùng trung tâm.)"
 
         return ShieldOutput(
             protected_png_bytes=png_bytes,
             protected_data_url=data_url,
             evasion_score=round(evasion_score, 4),
             jpeg_evasion_score=round(jpeg_evasion_score, 4),
+            resize_evasion_score=round(resize_evasion_score, 4),
+            similarity_before=round(cos_before, 4),
+            similarity_after_jpeg=round(cos_after_jpeg, 4),
+            similarity_after_resize=round(cos_after_resize, 4),
             psnr=round(psnr_val, 2),
             ssim=round(ssim_val, 4),
             hash_id=f"0x{digest}",
@@ -248,7 +353,9 @@ class ShieldEngine:
             method=method,
             surrogate_model="InceptionResnetV1 (VGGFace2 · MIT/Non-commercial)",
             transfer_model="InceptionResnetV1 (CASIA-WebFace · MIT/Non-commercial)",
-            face_detected=face_detected,
+            face_detected=True,
+            original_width=orig_w,
+            original_height=orig_h,
             processing_ms=elapsed_ms,
             note=note,
         )

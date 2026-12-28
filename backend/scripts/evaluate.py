@@ -39,16 +39,21 @@ def make_synthetic_portrait(seed: int) -> bytes:
 
 def benchmark_shield() -> list[dict]:
     results = []
-    sample_png = make_synthetic_portrait(101)
+    portrait_path = ROOT / "tests" / "fixtures" / "portrait_test.png"
+    sample_png = portrait_path.read_bytes()
     for method in ("FGSM", "PGD"):
-        for eps in (0.01, 0.03, 0.05):
+        for eps in (0.01, 0.02, 0.03, 0.05):
             out = shield_engine.protect(sample_png, epsilon=eps, method=method)
             results.append(
                 {
                     "method": method,
                     "epsilon": eps,
+                    "similarity_before": out.similarity_before,
+                    "similarity_after_jpeg": out.similarity_after_jpeg,
+                    "similarity_after_resize": out.similarity_after_resize,
                     "evasion_score": out.evasion_score,
                     "jpeg_evasion_score": out.jpeg_evasion_score,
+                    "resize_evasion_score": out.resize_evasion_score,
                     "psnr": out.psnr,
                     "ssim": out.ssim,
                     "processing_ms": out.processing_ms,

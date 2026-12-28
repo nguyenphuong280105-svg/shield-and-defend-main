@@ -136,7 +136,7 @@ export async function POST(request: NextRequest) {
               errPayload.error ||
               `Không xử lý được: máy chủ AI trả về lỗi HTTP ${upstream.status}.`,
           },
-          { status: 502 }
+          { status: upstream.status === 422 || upstream.status === 400 ? upstream.status : 502 }
         );
       }
 
@@ -151,6 +151,22 @@ export async function POST(request: NextRequest) {
         jpegEvasionScore:
           typeof payload.jpeg_evasion_score === "number"
             ? payload.jpeg_evasion_score
+            : null,
+        resizeEvasionScore:
+          typeof payload.resize_evasion_score === "number"
+            ? payload.resize_evasion_score
+            : null,
+        similarityBefore:
+          typeof payload.similarity_before === "number"
+            ? payload.similarity_before
+            : null,
+        similarityAfterJpeg:
+          typeof payload.similarity_after_jpeg === "number"
+            ? payload.similarity_after_jpeg
+            : null,
+        similarityAfterResize:
+          typeof payload.similarity_after_resize === "number"
+            ? payload.similarity_after_resize
             : null,
         psnr: typeof payload.psnr === "number" ? payload.psnr : null,
         ssim: typeof payload.ssim === "number" ? payload.ssim : null,

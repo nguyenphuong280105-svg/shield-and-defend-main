@@ -46,6 +46,8 @@ async def protect_image(
             epsilon=epsilon,
             method=method,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=422, detail=f"Không thể xử lý ảnh Shield: {exc}"
@@ -55,6 +57,10 @@ async def protect_image(
         "protected_image_url": out.protected_data_url,
         "evasion_score": out.evasion_score,
         "jpeg_evasion_score": out.jpeg_evasion_score,
+        "resize_evasion_score": out.resize_evasion_score,
+        "similarity_before": out.similarity_before,
+        "similarity_after_jpeg": out.similarity_after_jpeg,
+        "similarity_after_resize": out.similarity_after_resize,
         "psnr": out.psnr,
         "ssim": out.ssim,
         "hash_id": out.hash_id,
@@ -63,6 +69,8 @@ async def protect_image(
         "surrogate_model": out.surrogate_model,
         "transfer_model": out.transfer_model,
         "face_detected": out.face_detected,
+        "original_width": out.original_width,
+        "original_height": out.original_height,
         "processing_ms": out.processing_ms,
         "note": out.note,
         "created_at": datetime.now(timezone.utc).isoformat(),

@@ -22,21 +22,27 @@
 
 ## 2. Kết quả đo Shield (FGSM vs PGD — `backend/scripts/evaluate.py`)
 
-- **Cách đo**: Tạo nhiễu trên mô hình đại diện `InceptionResnetV1 (VGGFace2)` đối với ảnh chân dung `256×256`, sau đó đo mức độ suy giảm cosine similarity trên mô hình kiểm chứng độc lập `InceptionResnetV1 (CASIA-WebFace)` ở cả ảnh PNG gốc sau bảo vệ và ảnh đã nén lại **JPEG Quality = 85**. Đo **PSNR** và **SSIM** trực tiếp giữa hai ma trận pixel RGB bằng `scikit-image`.
+- **Dữ liệu & giấy phép ảnh kiểm thử**: Sử dụng ảnh chân dung nhân vật hư cấu tự tạo cục bộ [`backend/tests/fixtures/portrait_test.png`](backend/tests/fixtures/portrait_test.png) (`864×1152`, không chứa dữ liệu cá nhân thật, không vướng bản quyền bên thứ ba).
+- **Cách đo**:
+  1. Phát hiện khuôn mặt và 5 điểm mốc bằng **MTCNN**; căn chỉnh góc nghiêng theo hai mắt bằng phép biến đổi affine khả vi (`F.affine_grid` / `F.grid_sample`) về `160×160`.
+  2. Tạo nhiễu đối nghịch **FGSM** hoặc **PGD-10** ($L_\infty$) trên mô hình đại diện `InceptionResnetV1 (VGGFace2)` rồi dán ngược vùng mặt đã xử lý về ảnh gốc (có làm mượt biên), **giữ nguyên độ phân giải gốc `864×1152`**.
+  3. Đo độ tương đồng cosine trên **mô hình khác** `InceptionResnetV1 (CASIA-WebFace)` trước và sau bảo vệ, sau nén **JPEG Q=85**, và sau **thu nhỏ ảnh 50%** (`BILINEAR`). Đo **PSNR** và **SSIM** trực tiếp trên toàn ảnh RGB gốc vs ảnh bảo vệ bằng `scikit-image`.
 
-| Thuật toán | $\varepsilon$ | Tỷ lệ đánh lừa (Trước JPEG) | Tỷ lệ đánh lừa (Sau JPEG Q=85) | PSNR (dB) | SSIM | Thời gian xử lý (CPU) |
-|---|---:|---:|---:|---:|---:|---:|
-| **FGSM** | `0.01` | `9.25%` (`0.0925`) | `10.34%` (`0.1034`) | `41.80` | `0.9515` | `43,707 ms` (lần đầu load model) |
-| **FGSM** | `0.03` | `24.01%` (`0.2401`) | `23.81%` (`0.2381`) | `33.28` | `0.7960` | `226 ms` |
-| **FGSM** | `0.05` | `31.55%` (`0.3155`) | `30.16%` (`0.3016`) | `29.06` | `0.6916` | `193 ms` |
-| **PGD-10** | `0.01` | `11.71%` (`0.1171`) | `12.23%` (`0.1223`) | `42.43` | `0.9528` | `770 ms` |
-| **PGD-10** | `0.03` | `34.95%` (`0.3495`) | `34.86%` (`0.3486`) | `34.07` | `0.7427` | `840 ms` |
-| **PGD-10** | `0.05` | `38.49%` (`0.3849`) | `35.86%` (`0.3586`) | `29.91` | `0.5339` | `894 ms` |
+| Thuật toán | $\varepsilon$ | Độ giống (Gốc) | Độ giống (JPEG Q=85) | Độ giống (Thu nhỏ 50%) | Đánh lừa (Gốc) | Đánh lừa (JPEG) | Đánh lừa (Thu nhỏ) | PSNR (dB) | SSIM | Thời gian (CPU) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **FGSM** | `0.01` | `0.8573` | `0.9146` | `0.9755` | `10.98%` | `6.57%` | `1.89%` | `48.84` | `0.9935` | `1,721 ms` |
+| **FGSM** | `0.02` | `0.6269` | `0.7107` | `0.8932` | `28.70%` | `22.25%` | `8.22%` | `44.37` | `0.9827` | `1,098 ms` |
+| **FGSM** | `0.03` | `0.6558` | `0.7613` | `0.9174` | `26.48%` | `18.36%` | `6.35%` | `40.30` | `0.9599` | `1,046 ms` |
+| **FGSM** | `0.05` | `0.4392` | `0.5107` | `0.7300` | `43.14%` | `37.64%` | `20.77%` | `36.09` | `0.9150` | `1,024 ms` |
+| **PGD-10** | `0.01` | `0.6962` | `0.8159` | `0.9579` | `23.37%` | `14.16%` | `3.24%` | `47.64` | `0.9910` | `1,708 ms` |
+| **PGD-10** | `0.02` | `0.4102` | `0.5909` | `0.9192` | `45.37%` | `31.47%` | `6.21%` | `42.42` | `0.9715` | `1,912 ms` |
+| **PGD-10** | `0.03` | `0.1283` | `0.3223` | `0.8455` | `67.05%` | `52.13%` | `11.89%` | `38.94` | `0.9438` | `1,800 ms` |
+| **PGD-10** | `0.05` | `0.0071` | `0.1781` | `0.7873` | `76.38%` | `63.22%` | `16.36%` | `34.97` | `0.8902` | `1,850 ms` |
 
-- **Nhận xét thực tế**:
-  - `PGD-10` đạt tỷ lệ đánh lừa chéo cao hơn `FGSM` (`34.95%` so với `24.01%` ở $\varepsilon=0.03$) nhưng tốn thời gian gấp ~3.7 lần trên CPU (`840 ms` vs `226 ms`) và làm giảm SSIM nhiều hơn ở mức $\varepsilon=0.05$ (`0.5339`).
-  - Nén JPEG Q=85 làm giảm nhẹ hiệu quả ở mức nhiễu cao (`PGD 0.05`: `38.49%` → `35.86%`).
-  - **Phần chưa đo**: Tỷ lệ đánh lừa trên ảnh chân dung người thật quy mô lớn (LFW / CelebA) và trên các API nhận diện thương mại bên ngoài (**chưa đo**).
+- **Nhận xét thực tế (bao gồm điểm yếu)**:
+  - **PGD-10** vượt trội **FGSM** về đánh lừa chéo (`0.1283` so với `0.6558` ở $\varepsilon=0.03$) và giữ chất lượng ảnh cao (`PSNR 38.94 dB`, `SSIM 0.9438`) nhờ chỉ nhiễu vùng khuôn mặt và giữ nguyên độ phân giải `864×1152`.
+  - **Điểm yếu cần ghi nhận thẳng thắn**: Khi ảnh bị **thu nhỏ 50%** (bilinear downscale), nhiễu tần số cao suy giảm mạnh — ngay cả `PGD-10` ở $\varepsilon=0.03$ cũng phục hồi độ giống từ `0.1283` lên `0.8455` (chỉ còn `11.89%` đánh lừa). Để bền vững trước resize mạnh, cần tích hợp EoT (*Expectation over Transformation*) với đa tỷ lệ trong vòng lặp PGD ở các bản nâng cấp sau.
+  - **Phần chưa đo**: Tỷ lệ đánh lừa trên bộ dữ liệu khuôn mặt người thật quy mô lớn (LFW / CelebA) và trên các API nhận diện thương mại bên ngoài (**chưa đo**).
 
 ---
 
@@ -61,8 +67,35 @@
 
 ## 4. Các trường hợp thất bại đã ghi nhận (Failure Cases)
 
-1. **Video ngắn hơn 6 giây hoặc không thấy mặt đủ 90 khung hình**: Trả về `INCONCLUSIVE` ("Chưa kết luận được"), không bao giờ trả `PASS`.
-2. **Micro tắt hoặc âm lượng quá nhỏ (`max_amp < 0.01`)**: Không thể đối chiếu giọng đọc → không trả `PASS`.
-3. **Nén JPEG mạnh hoặc cắt xén ảnh sau Shield**: Có thể làm suy giảm nhiễu đối nghịch tần số cao (đặc biệt với PGD ở $\varepsilon$ lớn).
-4. **Máy chủ AI FastAPI tắt / quá tải**: Next.js trả về `UNVERIFIED` ("Không xác thực được") với HTTP `503`/`502`, tuyệt đối không fallback sang kết quả "Hợp lệ".
-5. **Chỉnh sửa thủ công file `audit-chain.json`**: Bị phát hiện ngay khi bấm **"Kiểm tra chuỗi"** (`GET /api/audit/verify`).
+1. **Ảnh không có khuôn mặt hoặc khuôn mặt quá nhỏ (`<32px`) / độ tin cậy MTCNN `< 0.80`**: FastAPI trả lỗi HTTP `422` (`Không phát hiện khuôn mặt rõ ràng trong ảnh...`), tuyệt đối không trả ảnh hay điểm giả.
+2. **Thu nhỏ ảnh 50% sau Shield**: Làm suy giảm mạnh nhiễu đối nghịch tần số cao (độ giống quay về `0.8455` với PGD $\varepsilon=0.03$).
+3. **Video ngắn hơn 6 giây hoặc không thấy mặt đủ 90 khung hình**: Trả về `INCONCLUSIVE` ("Chưa kết luận được"), không bao giờ trả `PASS`.
+4. **Micro tắt hoặc âm lượng quá nhỏ (`max_amp < 0.01`)**: Không thể đối chiếu giọng đọc → không trả `PASS`.
+5. **Máy chủ AI FastAPI tắt / quá tải**: Next.js trả về `UNVERIFIED` ("Không xác thực được") với HTTP `503`/`502`, tuyệt đối không fallback sang kết quả "Hợp lệ".
+6. **Chỉnh sửa thủ công file `audit-chain.json`**: Bị phát hiện ngay khi bấm **"Kiểm tra chuỗi"** (`GET /api/audit/verify`).
+
+---
+
+## 5. Hướng dẫn chạy trên máy không có GPU (CPU-only)
+
+1. **Cài thư viện Python (PyTorch bản CPU)**:
+   ```powershell
+   pip install -r backend/requirements.txt
+   ```
+   *(Mặc định `ShieldEngine` tự chọn `cuda` nếu có và tự động chạy trên `cpu` nếu không có GPU; MTCNN chạy ổn định trên CPU ở ~1.0–1.9s/ảnh `864×1152`).*
+2. **Khởi động máy chủ AI FastAPI**:
+   ```powershell
+   python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+   ```
+3. **Chạy Web App Next.js**:
+   ```powershell
+   npm --prefix webapp install
+   npm --prefix webapp run build
+   npm --prefix webapp run start -- -p 3010
+   ```
+4. **Chạy test & đo kiểm lại trên CPU**:
+   ```powershell
+   $env:PYTHONPATH="backend"; python -m pytest backend\tests -v
+   $env:PYTHONPATH="backend"; python backend\scripts\evaluate.py
+   npm --prefix webapp test
+   ```

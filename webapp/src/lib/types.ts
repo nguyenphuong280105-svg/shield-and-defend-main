@@ -10,6 +10,10 @@ export interface ShieldResult {
   protectedImageUrl: string;
   evasionScore: number | null;
   jpegEvasionScore?: number | null;
+  resizeEvasionScore?: number | null;
+  similarityBefore?: number | null;
+  similarityAfterJpeg?: number | null;
+  similarityAfterResize?: number | null;
   psnr: number | null;
   ssim?: number | null;
   hashId: string;
