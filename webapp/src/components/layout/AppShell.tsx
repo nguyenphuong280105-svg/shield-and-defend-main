@@ -218,7 +218,7 @@ export function AppShell({
               >
                 <Shield className="h-4 w-4" aria-hidden="true" />
               </span>
-              <span className="text-[16px] font-bold text-[var(--text-primary)]">
+              <span className="text-[15px] sm:text-[16px] font-bold text-[var(--text-primary)] whitespace-nowrap">
                 Defend &amp; Shield
               </span>
             </button>
@@ -247,7 +247,7 @@ export function AppShell({
                 type="button"
                 onClick={() => setConfigOpen(true)}
                 aria-label={`Trạng thái máy chủ: ${statusLabel}. Bấm để cấu hình.`}
-                className="inline-flex items-center gap-2 rounded-full border px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors hover:opacity-85"
+                className="inline-flex shrink-0 whitespace-nowrap items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11.5px] font-semibold transition-colors hover:opacity-85"
                 style={{
                   color: statusColor,
                   borderColor: "var(--border-strong)",
