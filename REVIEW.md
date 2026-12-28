@@ -74,3 +74,23 @@
 ## 4. Phần chưa kiểm tra được
 - **Camera vật lý trong điều kiện thiếu sáng / nhiều khuôn mặt cùng lúc**: Mới kiểm tra qua logic mã nguồn (`DefendEkycView.tsx`) và luồng từ chối quyền camera; chưa kiểm thử trực tiếp với người thật trước webcam vật lý ở điều kiện thiếu sáng hoặc có 2 người.
 - **Độ tương phản màu sắc bằng công cụ đo tự động (axe/Lighthouse)**: Đã kiểm tra trực quan giao diện Sáng/Tối trên desktop và mobile; chưa chạy bộ audit axe tự động.
+
+---
+
+## 5. Khắc phục và kiểm tra lại sau khi sửa
+Mỗi lỗi đã được sửa theo thứ tự mức độ nghiêm trọng trước, kèm unit test tái hiện và kiểm tra lại trên bản build production:
+
+| Lỗi | Commit sửa | Kiểm tra lại |
+| :--- | :--- | :--- |
+| **#1 (Nghiêm trọng)** — `GET /api/audit` thiếu xác thực & IDOR | `f89d81d` | `GET /api/audit` chưa đăng nhập trả `401`; User B không xem được dữ liệu của Admin/User A; `store.tsx` tự xóa `items` khi `401` hoặc đăng xuất. |
+| **#2 (Nghiêm trọng)** — `DELETE /api/privacy/data` thiếu xác thực | `6873bf4` | `DELETE /api/privacy/data` chưa đăng nhập trả `401`; có cookie hợp lệ trả `200`. |
+| **#3 (Trung bình)** — `POST /api/defend/verify` thiếu kiểm tra magic bytes video | `3f1582a` | Tệp văn bản giả `video/mp4` bị chặn bằng `415` (`Tệp video không hợp lệ (sai chữ ký nhị phân WebM/MP4).`) trước khi gửi sang FastAPI. |
+| **#4 (Trung bình)** — Admin tự hạ quyền chính mình | `4226bdb` | `PATCH /api/admin/overview` tự hạ quyền chính mình trả `400`. |
+| **#5 (Nhẹ)** — Rate limit tin `X-Forwarded-For` | `5e31196` | Bỏ qua `X-Forwarded-For` / `X-Real-IP` trừ khi `TRUST_PROXY=true`. |
+
+**Kết quả chạy lại sau cùng**:
+- `npm --prefix webapp test`: **16/16** tests đạt (3 test files).
+- `npm --prefix webapp run typecheck`: **0 lỗi**.
+- `npm --prefix webapp run lint`: **0 lỗi, 0 cảnh báo**.
+- `npm --prefix webapp run build`: **Thành công** (18/18 routes).
+- `PYTHONPATH=backend python -m pytest backend\tests -v`: **5/5** tests đạt.
