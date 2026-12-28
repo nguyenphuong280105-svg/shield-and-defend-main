@@ -17,6 +17,7 @@ import { POST as defendPost } from "@/app/api/defend/verify/route";
 import { POST as registerPost } from "@/app/api/auth/register/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { GET as adminGet } from "@/app/api/admin/overview/route";
+import { DELETE as privacyDelete } from "@/app/api/privacy/data/route";
 import { resetRateLimitsForTest } from "@/lib/rate-limit";
 
 function createTestPngFile(name = "face.png"): File {
@@ -265,5 +266,18 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     expect(adminAuditRes.status).toBe(200);
     const adminAuditJson = (await adminAuditRes.json()) as { items: unknown[] };
     expect(adminAuditJson.items.length).toBe(1);
+
+    // Unauthenticated DELETE /api/privacy/data is rejected with 401; authenticated succeeds
+    const unauthPrivacyRes = await privacyDelete(
+      new NextRequest("http://localhost/api/privacy/data", { method: "DELETE" })
+    );
+    expect(unauthPrivacyRes.status).toBe(401);
+
+    const authPrivacyReq = new NextRequest("http://localhost/api/privacy/data", {
+      method: "DELETE",
+    });
+    authPrivacyReq.cookies.set("ds_session", userCookie!);
+    const authPrivacyRes = await privacyDelete(authPrivacyReq);
+    expect(authPrivacyRes.status).toBe(200);
   });
 });
