@@ -9,49 +9,78 @@ describe("Defend & Shield Web UI", () => {
     window.localStorage.clear();
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => ({
-        ok: true,
-        json: async () => ({ connected: false, mockMode: true }),
-      }))
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/audit/verify")) {
+          return {
+            ok: true,
+            json: async () => ({
+              valid: true,
+              totalEntries: 0,
+              latestHash: null,
+              checkedAt: new Date().toISOString(),
+            }),
+          };
+        }
+        if (url.includes("/api/audit")) {
+          return {
+            ok: true,
+            json: async () => ({ items: [], total: 0 }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({ connected: false, mockMode: false }),
+        };
+      })
     );
   });
 
-  it("renders Overview dashboard with seeded audit records and navigates across tabs", async () => {
+  it("renders honest empty audit history, Shield FGSM/PGD selector, and Defend consent", async () => {
     render(<Page />);
 
     expect(await screen.findByText("Hệ thống đang bảo vệ")).toBeInTheDocument();
-    expect(screen.getByText("Hành động nhanh")).toBeInTheDocument();
-    expect(screen.getByText("Hoạt động gần đây")).toBeInTheDocument();
-
-    // Navigate to Shield tab via desktop nav button
-    fireEvent.click(screen.getAllByRole("button", { name: "Shield" })[0]);
-    expect(screen.getByText("Shield · Bảo vệ ảnh")).toBeInTheDocument();
     expect(
-      screen.getByText("Vui lòng chọn ảnh trước khi kích hoạt Shield.")
+      screen.getByText(
+        "Chưa có hoạt động nào. Hãy bảo vệ một ảnh hoặc xác thực eKYC."
+      )
     ).toBeInTheDocument();
 
-    // Test epsilon presets
-    fireEvent.click(screen.getByRole("button", { name: /Cao\s*0\.05/i }));
-    expect(screen.getByText("ε = 0.05")).toBeInTheDocument();
-    expect(screen.getByText("Chống AI mạnh")).toBeInTheDocument();
+    // Navigate to Shield tab
+    fireEvent.click(screen.getAllByRole("button", { name: "Shield" })[0]);
+    expect(screen.getByText("Shield · Bảo vệ ảnh")).toBeInTheDocument();
 
-    // Navigate to Audit Log tab and filter/clear
+    // Switch FGSM -> PGD
+    fireEvent.click(screen.getByRole("radio", { name: /PGD/i }));
+    expect(
+      screen.getByRole("button", { name: /Kích hoạt Shield \(PGD\)/i })
+    ).toBeInTheDocument();
+
+    // Navigate to Defend tab and verify consent requirement
+    fireEvent.click(screen.getAllByRole("button", { name: "Danh tính" })[0]);
+    expect(
+      screen.getByRole("heading", { name: "Xác thực danh tính" })
+    ).toBeInTheDocument();
+    const startBtn = screen.getByRole("button", { name: /Bắt đầu xác thực/i });
+    expect(startBtn).toBeDisabled();
+
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: /Tôi đồng ý cho hệ thống thu hình ảnh khuôn mặt và giọng nói/i,
+      })
+    );
+    expect(startBtn).toBeEnabled();
+
+    // Navigate to Audit Log tab and verify chain check
     fireEvent.click(screen.getAllByRole("button", { name: "Lịch sử" })[0]);
     expect(screen.getByText("Lịch sử kiểm toán")).toBeInTheDocument();
-    expect(screen.getByText("Dấu vết kiểm toán")).toBeInTheDocument();
+    expect(screen.getByText("Chưa có bản ghi nào")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: /Danh tính/i }));
-    fireEvent.click(screen.getByRole("tab", { name: /Tất cả/i }));
-
-    // Clear audit log with confirmation modal
-    fireEvent.click(
-      screen.getByRole("button", { name: "Xóa toàn bộ lịch sử" })
-    );
-    expect(screen.getByText("Xóa lịch sử kiểm toán?")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Xoá" }));
-
+    fireEvent.click(screen.getByRole("button", { name: "Kiểm tra chuỗi" }));
     await waitFor(() => {
-      expect(screen.getByText("Chưa có bản ghi nào")).toBeInTheDocument();
+      expect(
+        screen.getByText(/Chuỗi hash-chain hợp lệ \(0 bản ghi\)/i)
+      ).toBeInTheDocument();
     });
   });
 
@@ -81,7 +110,6 @@ describe("Defend & Shield Web UI", () => {
     );
     expect(screen.getByText("Cấu hình máy chủ FastAPI")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("switch"));
     const input = screen.getByLabelText("Base URL");
     fireEvent.change(input, { target: { value: "invalid-url" } });
     fireEvent.click(screen.getByRole("button", { name: "Lưu cấu hình" }));

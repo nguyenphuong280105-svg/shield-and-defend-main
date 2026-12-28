@@ -1,5 +1,7 @@
-import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { appendServerAudit } from "@/lib/server-audit";
+import type { VerificationResult } from "@/lib/types";
 import {
   ALLOWED_VIDEO_MIME,
   defendMetaSchema,
@@ -7,9 +9,18 @@ import {
   validateBackendUrl,
 } from "@/lib/validation";
 
-const REQUEST_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 60_000;
 
 export async function POST(request: NextRequest) {
+  const ip = getClientIp(request.headers);
+  const rl = checkRateLimit(`defend:${ip}`, 20, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Quá nhiều yêu cầu xác thực. Vui lòng thử lại sau." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+    );
+  }
+
   let formData: FormData;
   try {
     formData = await request.formData();
@@ -32,7 +43,7 @@ export async function POST(request: NextRequest) {
     const baseMime = videoEntry.type.split(";")[0]?.trim().toLowerCase();
     if (baseMime && !ALLOWED_VIDEO_MIME.has(baseMime)) {
       return NextResponse.json(
-        { error: "Định dạng video không được hỗ trợ." },
+        { error: "Định dạng video không được hỗ trợ (chỉ nhận WebM/MP4)." },
         { status: 415 }
       );
     }
@@ -42,7 +53,9 @@ export async function POST(request: NextRequest) {
   const parsedMeta = defendMetaSchema.safeParse({
     challengeCode: formData.get("challenge_code")?.toString() ?? "",
     deviceInfo: formData.get("device_info")?.toString() || "Web Browser",
-    mockMode: formData.get("mockMode") !== "false",
+    consentGiven: formData.get("consent_given") === "true",
+    durationSec: formData.get("duration_sec")?.toString() || undefined,
+    mockMode: formData.get("mockMode") === "true",
     backendUrl: formData.get("backendUrl")?.toString() || undefined,
     isVirtualCamHint: formData.get("is_virtual_cam_hint") === "true",
   });
@@ -58,88 +71,254 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const { challengeCode, deviceInfo, mockMode, backendUrl, isVirtualCamHint } =
-    parsedMeta.data;
+  const {
+    challengeCode,
+    deviceInfo,
+    durationSec,
+    mockMode,
+    backendUrl,
+    isVirtualCamHint,
+  } = parsedMeta.data;
+
   const resolvedBackend =
     backendUrl?.trim() || process.env.FASTAPI_BASE_URL?.trim();
 
-  if (!mockMode && videoFile && resolvedBackend) {
-    const urlCheck = validateBackendUrl(resolvedBackend);
-    if (!urlCheck.valid || !urlCheck.normalized) {
+  if (mockMode) {
+    const createdAt = new Date().toISOString();
+    const result: VerificationResult = {
+      verdict: "INCONCLUSIVE",
+      rppgScore: null,
+      measuredBpm: null,
+      rppgMethod: null,
+      rppgSnrDb: null,
+      avSyncScore: null,
+      spokenDigitsMatch: null,
+      recognizedTranscript: null,
+      isVirtualCam: Boolean(isVirtualCamHint),
+      durationSec: durationSec ?? null,
+      hashId: "",
+      reason:
+        "Chế độ mô phỏng đang bật: không thực hiện xác thực sinh trắc học thật (chưa kết luận được).",
+      challengeCode,
+      createdAt,
+      isSimulated: true,
+    };
+
+    const auditEntry = appendServerAudit({
+      type: "ekyc",
+      status: "inconclusive",
+      title: "[Mô phỏng] Chưa kết luận được",
+      subtitle: "Chế độ mô phỏng · Không xác thực sinh trắc học thật",
+      timestamp: createdAt,
+      verification: result,
+      isSimulated: true,
+    });
+
+    return NextResponse.json({ ...result, hashId: auditEntry.hashId });
+  }
+
+  if (!videoFile) {
+    return NextResponse.json(
+      { error: "Không xác thực được: thiếu dữ liệu video ghi hình." },
+      { status: 400 }
+    );
+  }
+
+  if (!resolvedBackend) {
+    const createdAt = new Date().toISOString();
+    const unverified: VerificationResult = {
+      verdict: "UNVERIFIED",
+      rppgScore: null,
+      measuredBpm: null,
+      avSyncScore: null,
+      isVirtualCam: Boolean(isVirtualCamHint),
+      hashId: "",
+      reason: "Không xác thực được: chưa cấu hình máy chủ AI FastAPI.",
+      challengeCode,
+      createdAt,
+      isSimulated: false,
+    };
+    const auditEntry = appendServerAudit({
+      type: "ekyc",
+      status: "failed",
+      title: "Không xác thực được eKYC",
+      subtitle: unverified.reason,
+      timestamp: createdAt,
+      verification: unverified,
+      isSimulated: false,
+    });
+    return NextResponse.json(
+      {
+        ...unverified,
+        hashId: auditEntry.hashId,
+        error: unverified.reason,
+      },
+      { status: 503 }
+    );
+  }
+
+  const urlCheck = validateBackendUrl(resolvedBackend);
+  if (!urlCheck.valid || !urlCheck.normalized) {
+    return NextResponse.json(
+      { error: urlCheck.error ?? "URL máy chủ API không hợp lệ." },
+      { status: 400 }
+    );
+  }
+
+  try {
+    const forwardForm = new FormData();
+    forwardForm.append("challenge_code", challengeCode);
+    forwardForm.append("device_info", deviceInfo);
+    forwardForm.append("is_virtual_cam_hint", String(Boolean(isVirtualCamHint)));
+    if (durationSec != null) {
+      forwardForm.append("duration_sec", String(durationSec));
+    }
+    forwardForm.append(
+      "video",
+      videoFile,
+      videoFile.name || (videoFile.type.includes("mp4") ? "ekyc.mp4" : "ekyc.webm")
+    );
+
+    const upstream = await fetch(`${urlCheck.normalized}/api/defend/verify`, {
+      method: "POST",
+      body: forwardForm,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+
+    if (!upstream.ok) {
+      const createdAt = new Date().toISOString();
+      const reason = `Không xác thực được: máy chủ AI trả về lỗi HTTP ${upstream.status}.`;
+      const unverified: VerificationResult = {
+        verdict: "UNVERIFIED",
+        rppgScore: null,
+        measuredBpm: null,
+        avSyncScore: null,
+        isVirtualCam: Boolean(isVirtualCamHint),
+        hashId: "",
+        reason,
+        challengeCode,
+        createdAt,
+        isSimulated: false,
+      };
+      const auditEntry = appendServerAudit({
+        type: "ekyc",
+        status: "failed",
+        title: "Không xác thực được eKYC",
+        subtitle: reason,
+        timestamp: createdAt,
+        verification: unverified,
+        isSimulated: false,
+      });
       return NextResponse.json(
-        { error: urlCheck.error ?? "URL máy chủ API không hợp lệ." },
-        { status: 400 }
+        { ...unverified, hashId: auditEntry.hashId, error: reason },
+        { status: 502 }
       );
     }
 
-    try {
-      const forwardForm = new FormData();
-      forwardForm.append("challenge_code", challengeCode);
-      forwardForm.append("device_info", deviceInfo);
-      forwardForm.append("video", videoFile, videoFile.name || "ekyc.webm");
+    const payload = (await upstream.json()) as Record<string, unknown>;
+    const rawVerdict = String(payload.verdict ?? "INCONCLUSIVE").toUpperCase();
+    const verdict =
+      rawVerdict === "PASS" ||
+      rawVerdict === "FAKE" ||
+      rawVerdict === "INCONCLUSIVE"
+        ? rawVerdict
+        : "UNVERIFIED";
 
-      const upstream = await fetch(`${urlCheck.normalized}/api/defend/verify`, {
-        method: "POST",
-        body: forwardForm,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-
-      if (upstream.ok) {
-        const payload = (await upstream.json()) as Record<string, unknown>;
-        const verdictRaw = String(payload.verdict ?? "FAKE").toUpperCase();
-        return NextResponse.json({
-          verdict: verdictRaw === "PASS" ? "PASS" : "FAKE",
-          rppgScore: Number(payload.rppg_score ?? 0),
-          avSyncScore: Number(payload.av_sync_score ?? 0),
-          isVirtualCam: Boolean(payload.is_virtual_cam),
-          hashId: String(payload.hash_id ?? ""),
-          reason: String(payload.reason ?? ""),
-          challengeCode,
-          createdAt: String(payload.created_at ?? new Date().toISOString()),
-          usedMock: false,
-        });
-      }
-    } catch {
-      // Fallback gracefully to mock verification, matching Flutter ApiService.
-    }
-  }
-
-  await new Promise((resolve) => setTimeout(resolve, 750));
-
-  const now = new Date();
-  const createdAt = now.toISOString();
-  const digest = crypto
-    .createHash("sha256")
-    .update(`${challengeCode}|${createdAt}`)
-    .digest("hex");
-
-  const randomFake = isVirtualCamHint || Math.random() < 0.12;
-  if (randomFake) {
-    const virtualCam = Boolean(isVirtualCamHint) || Math.random() < 0.5;
-    return NextResponse.json({
-      verdict: "FAKE",
-      rppgScore: 0.32 + Math.random() * 0.28,
-      avSyncScore: 0.38 + Math.random() * 0.25,
-      isVirtualCam: virtualCam,
-      hashId: `0x${digest}`,
-      reason: virtualCam
-        ? "Phát hiện nguồn camera ảo."
-        : "Tín hiệu rPPG và đồng bộ khẩu hình không khớp.",
+    const createdAt = String(payload.created_at ?? new Date().toISOString());
+    const result: VerificationResult = {
+      verdict,
+      rppgScore:
+        typeof payload.rppg_score === "number" ? payload.rppg_score : null,
+      measuredBpm:
+        typeof payload.measured_bpm === "number" ? payload.measured_bpm : null,
+      rppgMethod:
+        typeof payload.rppg_method === "string" ? payload.rppg_method : null,
+      rppgSnrDb:
+        typeof payload.rppg_snr_db === "number" ? payload.rppg_snr_db : null,
+      avSyncScore:
+        typeof payload.av_sync_score === "number"
+          ? payload.av_sync_score
+          : null,
+      spokenDigitsMatch:
+        typeof payload.spoken_digits_match === "boolean"
+          ? payload.spoken_digits_match
+          : null,
+      recognizedTranscript:
+        typeof payload.recognized_transcript === "string"
+          ? payload.recognized_transcript
+          : null,
+      isVirtualCam: Boolean(payload.is_virtual_cam),
+      durationSec:
+        typeof payload.duration_sec === "number"
+          ? payload.duration_sec
+          : durationSec ?? null,
+      processingMs:
+        typeof payload.processing_ms === "number"
+          ? payload.processing_ms
+          : undefined,
+      hashId: "",
+      reason: String(payload.reason ?? ""),
       challengeCode,
       createdAt,
-      usedMock: true,
-    });
-  }
+      isSimulated: false,
+    };
 
-  return NextResponse.json({
-    verdict: "PASS",
-    rppgScore: 0.88 + Math.random() * 0.09,
-    avSyncScore: 0.9 + Math.random() * 0.08,
-    isVirtualCam: false,
-    hashId: `0x${digest}`,
-    reason: "Sinh trắc học vi mạch và đồng bộ A/V hợp lệ.",
-    challengeCode,
-    createdAt,
-    usedMock: true,
-  });
+    const auditStatus =
+      verdict === "PASS"
+        ? "pass"
+        : verdict === "FAKE"
+        ? "fake"
+        : verdict === "INCONCLUSIVE"
+        ? "inconclusive"
+        : "failed";
+    const auditTitle =
+      verdict === "PASS"
+        ? "Xác thực eKYC thành công"
+        : verdict === "FAKE"
+        ? "Phát hiện dấu hiệu giả mạo"
+        : verdict === "INCONCLUSIVE"
+        ? "Chưa kết luận được eKYC"
+        : "Không xác thực được eKYC";
+
+    const auditEntry = appendServerAudit({
+      type: "ekyc",
+      status: auditStatus,
+      title: auditTitle,
+      subtitle: result.reason || auditTitle,
+      timestamp: createdAt,
+      verification: result,
+      isSimulated: false,
+    });
+
+    return NextResponse.json({ ...result, hashId: auditEntry.hashId });
+  } catch {
+    const createdAt = new Date().toISOString();
+    const reason =
+      "Không xác thực được: máy chủ AI FastAPI không phản hồi hoặc quá thời gian chờ.";
+    const unverified: VerificationResult = {
+      verdict: "UNVERIFIED",
+      rppgScore: null,
+      measuredBpm: null,
+      avSyncScore: null,
+      isVirtualCam: Boolean(isVirtualCamHint),
+      hashId: "",
+      reason,
+      challengeCode,
+      createdAt,
+      isSimulated: false,
+    };
+    const auditEntry = appendServerAudit({
+      type: "ekyc",
+      status: "failed",
+      title: "Không xác thực được eKYC",
+      subtitle: reason,
+      timestamp: createdAt,
+      verification: unverified,
+      isSimulated: false,
+    });
+    return NextResponse.json(
+      { ...unverified, hashId: auditEntry.hashId, error: reason },
+      { status: 503 }
+    );
+  }
 }

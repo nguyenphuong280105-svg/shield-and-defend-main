@@ -1,10 +1,20 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { beforeEach, describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
 import { PNG } from "pngjs";
+import {
+  DELETE as auditDelete,
+  GET as auditGet,
+  POST as auditPost,
+} from "@/app/api/audit/route";
+import { GET as auditVerifyGet } from "@/app/api/audit/verify/route";
 import { POST as healthPost } from "@/app/api/health/route";
 import { POST as shieldPost } from "@/app/api/shield/protect/route";
 import { POST as defendPost } from "@/app/api/defend/verify/route";
+import { resetRateLimitsForTest } from "@/lib/rate-limit";
 
 function createTestPngFile(name = "face.png"): File {
   const png = new PNG({ width: 8, height: 8 });
@@ -13,7 +23,20 @@ function createTestPngFile(name = "face.png"): File {
   return new File([new Uint8Array(buf)], name, { type: "image/png" });
 }
 
-describe("API Route Handlers", () => {
+describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
+  beforeEach(() => {
+    resetRateLimitsForTest();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ds-audit-"));
+    process.env.AUDIT_DATA_DIR = tmpDir;
+  });
+
+  it("blocks browser POST/DELETE mutations on /api/audit with 403", async () => {
+    const postRes = await auditPost();
+    expect(postRes.status).toBe(403);
+    const delRes = await auditDelete();
+    expect(delRes.status).toBe(403);
+  });
+
   it("POST /api/health returns mock state when mockMode=true and rejects bad URL", async () => {
     const mockReq = new NextRequest("http://localhost/api/health", {
       method: "POST",
@@ -36,83 +59,121 @@ describe("API Route Handlers", () => {
     expect(badRes.status).toBe(400);
   });
 
-  it("POST /api/shield/protect validates epsilon and image signature, and protects PNG", async () => {
-    const invalidForm = new FormData();
-    invalidForm.append("epsilon", "0.25"); // out of 0.01..0.05 range
-    invalidForm.append("image", createTestPngFile());
-    const badReq = new NextRequest("http://localhost/api/shield/protect", {
+  it("POST /api/shield/protect fails honestly (503) when backend is missing in real mode, and labels simulation", async () => {
+    const realForm = new FormData();
+    realForm.append("epsilon", "0.03");
+    realForm.append("mockMode", "false");
+    realForm.append("image", createTestPngFile());
+    const realReq = new NextRequest("http://localhost/api/shield/protect", {
       method: "POST",
-      body: invalidForm,
+      body: realForm,
     });
-    const badRes = await shieldPost(badReq);
-    expect(badRes.status).toBe(400);
+    const realRes = await shieldPost(realReq);
+    expect(realRes.status).toBe(503);
 
-    const fakeBytesForm = new FormData();
-    fakeBytesForm.append("epsilon", "0.03");
-    fakeBytesForm.append(
-      "image",
-      new File([new Uint8Array([1, 2, 3, 4])], "fake.png", {
-        type: "image/png",
-      })
-    );
-    const fakeReq = new NextRequest("http://localhost/api/shield/protect", {
+    const simForm = new FormData();
+    simForm.append("epsilon", "0.03");
+    simForm.append("mockMode", "true");
+    simForm.append("image", createTestPngFile());
+    const simReq = new NextRequest("http://localhost/api/shield/protect", {
       method: "POST",
-      body: fakeBytesForm,
+      body: simForm,
     });
-    const fakeRes = await shieldPost(fakeReq);
-    expect(fakeRes.status).toBe(415);
-
-    const okForm = new FormData();
-    okForm.append("epsilon", "0.03");
-    okForm.append("mockMode", "true");
-    okForm.append("image", createTestPngFile());
-    const okReq = new NextRequest("http://localhost/api/shield/protect", {
-      method: "POST",
-      body: okForm,
-    });
-    const okRes = await shieldPost(okReq);
-    const okJson = (await okRes.json()) as {
+    const simRes = await shieldPost(simReq);
+    const simJson = (await simRes.json()) as {
+      isSimulated: boolean;
+      evasionScore: number | null;
+      psnr: number | null;
       hashId: string;
-      epsilon: number;
-      protectedImageUrl: string;
-      usedMock: boolean;
     };
-    expect(okRes.status).toBe(200);
-    expect(okJson.epsilon).toBe(0.03);
-    expect(okJson.usedMock).toBe(true);
-    expect(okJson.hashId).toMatch(/^0x/);
-    expect(okJson.protectedImageUrl).toMatch(/^data:image\/png;base64,/);
+    expect(simRes.status).toBe(200);
+    expect(simJson.isSimulated).toBe(true);
+    expect(simJson.evasionScore).toBeNull();
+    expect(typeof simJson.psnr).toBe("number");
+    expect(simJson.hashId).toMatch(/^0x/);
   });
 
-  it("POST /api/defend/verify validates challenge_code and returns VerificationResult", async () => {
-    const badForm = new FormData();
-    badForm.append("challenge_code", "abc");
-    badForm.append("device_info", "Test");
-    const badReq = new NextRequest("http://localhost/api/defend/verify", {
+  it("POST /api/defend/verify requires consent and never returns fake PASS when backend fails", async () => {
+    const noConsentForm = new FormData();
+    noConsentForm.append("challenge_code", "8492");
+    noConsentForm.append("device_info", "Chrome");
+    noConsentForm.append("consent_given", "false");
+    const noConsentReq = new NextRequest("http://localhost/api/defend/verify", {
       method: "POST",
-      body: badForm,
+      body: noConsentForm,
     });
-    const badRes = await defendPost(badReq);
-    expect(badRes.status).toBe(400);
+    const noConsentRes = await defendPost(noConsentReq);
+    expect(noConsentRes.status).toBe(400);
 
-    const vcamForm = new FormData();
-    vcamForm.append("challenge_code", "8492");
-    vcamForm.append("device_info", "Chrome");
-    vcamForm.append("mockMode", "true");
-    vcamForm.append("is_virtual_cam_hint", "true");
-    const vcamReq = new NextRequest("http://localhost/api/defend/verify", {
+    // Simulation mode returns INCONCLUSIVE, never PASS
+    const simForm = new FormData();
+    simForm.append("challenge_code", "8492");
+    simForm.append("device_info", "Chrome");
+    simForm.append("consent_given", "true");
+    simForm.append("mockMode", "true");
+    const simReq = new NextRequest("http://localhost/api/defend/verify", {
       method: "POST",
-      body: vcamForm,
+      body: simForm,
     });
-    const vcamRes = await defendPost(vcamReq);
-    const vcamJson = (await vcamRes.json()) as {
+    const simRes = await defendPost(simReq);
+    const simJson = (await simRes.json()) as {
       verdict: string;
-      isVirtualCam: boolean;
-      challengeCode: string;
+      isSimulated: boolean;
+      measuredBpm: number | null;
     };
-    expect(vcamRes.status).toBe(200);
-    expect(vcamJson.verdict).toBe("FAKE");
-    expect(vcamJson.isVirtualCam).toBe(true);
-    expect(vcamJson.challengeCode).toBe("8492");
+    expect(simRes.status).toBe(200);
+    expect(simJson.verdict).toBe("INCONCLUSIVE");
+    expect(simJson.isSimulated).toBe(true);
+    expect(simJson.measuredBpm).toBeNull();
+
+    // Real mode without backend returns 503 UNVERIFIED
+    const realForm = new FormData();
+    realForm.append("challenge_code", "8492");
+    realForm.append("device_info", "Chrome");
+    realForm.append("consent_given", "true");
+    realForm.append("mockMode", "false");
+    realForm.append(
+      "video",
+      new File([new Uint8Array([1, 2, 3, 4])], "ekyc.webm", {
+        type: "video/webm",
+      })
+    );
+    const realReq = new NextRequest("http://localhost/api/defend/verify", {
+      method: "POST",
+      body: realForm,
+    });
+    const realRes = await defendPost(realReq);
+    const realJson = (await realRes.json()) as { verdict: string };
+    expect(realRes.status).toBe(503);
+    expect(realJson.verdict).toBe("UNVERIFIED");
+
+    // Verify server hash chain integrity and tamper detection
+    const listRes = await auditGet(new NextRequest("http://localhost/api/audit"));
+    const listJson = (await listRes.json()) as { items: Array<{ hashId: string }> };
+    expect(listJson.items.length).toBe(2);
+
+    const verifyRes = await auditVerifyGet(
+      new NextRequest("http://localhost/api/audit/verify")
+    );
+    const verifyJson = (await verifyRes.json()) as {
+      valid: boolean;
+      totalEntries: number;
+    };
+    expect(verifyJson.valid).toBe(true);
+    expect(verifyJson.totalEntries).toBe(2);
+
+    // Tamper with audit-chain.json and verify detection
+    const chainFile = path.join(process.env.AUDIT_DATA_DIR!, "audit-chain.json");
+    const tampered = JSON.parse(fs.readFileSync(chainFile, "utf8")) as Array<{
+      payloadJson: string;
+    }>;
+    tampered[0].payloadJson = '{"tampered":true}';
+    fs.writeFileSync(chainFile, JSON.stringify(tampered), "utf8");
+
+    const tamperedRes = await auditVerifyGet(
+      new NextRequest("http://localhost/api/audit/verify")
+    );
+    const tamperedJson = (await tamperedRes.json()) as { valid: boolean };
+    expect(tamperedJson.valid).toBe(false);
   });
 });

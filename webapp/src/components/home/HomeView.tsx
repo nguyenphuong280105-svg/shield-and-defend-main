@@ -105,7 +105,10 @@ export function HomeView({
                         ? "text-[#4A5860]"
                         : latestVerification.verdict === "PASS"
                         ? "text-[#2C7A52]"
-                        : "text-[#A8261C]"
+                        : latestVerification.verdict === "FAKE" ||
+                          latestVerification.verdict === "UNVERIFIED"
+                        ? "text-[#A8261C]"
+                        : "text-[#8A5A12]"
                     }`}
                   >
                     {latestVerification == null
@@ -144,11 +147,15 @@ export function HomeView({
                     />
                   )}
                   <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-[#1D2930]">
-                    {latestVerification.verdict === "PASS"
-                      ? `Hợp lệ · rPPG ${(
-                          latestVerification.rppgScore * 100
-                        ).toFixed(0)}%`
-                      : "Phát hiện giả mạo"}
+                    {latestVerification.isSimulated
+                      ? "[Mô phỏng] Chưa xác thực thật"
+                      : latestVerification.verdict === "PASS"
+                      ? `Hợp lệ${
+                          latestVerification.rppgScore != null
+                            ? ` · rPPG ${(latestVerification.rppgScore * 100).toFixed(0)}%`
+                            : ""
+                        }`
+                      : latestVerification.reason || getVerdictLabel(latestVerification.verdict)}
                   </span>
                   <span className="shrink-0 text-[11.5px] text-[#5F6A71]">
                     {formatRelativeTime(latestVerification.createdAt)}

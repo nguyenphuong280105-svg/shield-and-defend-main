@@ -13,10 +13,12 @@ function getTone(status: AuditLogItem["status"]): StatusTone {
       return "success";
     case "fake":
       return "danger";
+    case "inconclusive":
+      return "warning";
     case "protected":
       return "info";
     case "failed":
-      return "warning";
+      return "danger";
   }
 }
 
@@ -67,8 +69,13 @@ export function AuditTile({
       </div>
 
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[14.5px] font-semibold text-[#1D2930]">
-          {item.title}
+        <div className="flex items-center gap-2">
+          <span className="truncate text-[14.5px] font-semibold text-[#1D2930]">
+            {item.title}
+          </span>
+          {item.isSimulated && (
+            <StatusBadge label="Mô phỏng" tone="warning" compact />
+          )}
         </div>
         <div className="mt-0.5 line-clamp-2 text-[12.5px] leading-snug text-[#4A5860]">
           {item.subtitle}
@@ -80,6 +87,7 @@ export function AuditTile({
             compact
           />
           <span className="font-mono-code truncate text-[11.5px] text-[#5F6A71]">
+            {item.seq != null ? `#${item.seq} · ` : ""}
             {truncateHash(item.hashId, 6, 4)}
           </span>
           <span className="ml-auto text-[11.5px] text-[#5F6A71]">

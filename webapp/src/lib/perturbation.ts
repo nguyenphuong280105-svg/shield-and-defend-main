@@ -45,17 +45,17 @@ function clampByte(value: number): number {
 export interface PerturbationOutput {
   pngBuffer: Buffer;
   hashId: string;
-  evasionScore: number;
   psnr: number;
   width: number;
   height: number;
 }
 
 /**
- * Applies deterministic FGSM-like imperceptible pixel perturbation on the server
- * matching `local_perturbation.dart` and `ApiService._mockShield`.
+ * Simulation-only fallback perturbation (NOT gradient-based FGSM/PGD).
+ * Measures real pixel PSNR between original and perturbed buffers; does NOT
+ * fabricate evasion scores.
  */
-export function applyFgsmPerturbation(
+export function applySimulatedPerturbation(
   sourceBuffer: Buffer,
   mimeType: "image/png" | "image/jpeg",
   epsilon: number
@@ -86,30 +86,37 @@ export function applyFgsmPerturbation(
     rgba = resized.data;
   }
 
+  const original = new Uint8Array(rgba);
   const amplitude = Math.min(6.0, Math.max(1.0, epsilon * 255 * 0.09));
   const rand = mulberry32(0xf6a5 ^ sourceBuffer.length);
 
+  let squaredErrorSum = 0;
+  let channelCount = 0;
+
   for (let i = 0; i < rgba.length; i += 4) {
     const noise = (rand() * 2 - 1) * amplitude;
-    rgba[i] = clampByte(rgba[i] + noise);
-    rgba[i + 1] = clampByte(rgba[i + 1] + noise);
-    rgba[i + 2] = clampByte(rgba[i + 2] + noise);
+    for (let c = 0; c < 3; c += 1) {
+      const perturbed = clampByte(original[i + c] + noise);
+      rgba[i + c] = perturbed;
+      const diff = perturbed - original[i + c];
+      squaredErrorSum += diff * diff;
+      channelCount += 1;
+    }
   }
+
+  const mse = channelCount > 0 ? squaredErrorSum / channelCount : 0;
+  const psnr =
+    mse > 0 ? 10 * Math.log10((255 * 255) / mse) : 99.0;
 
   const png = new PNG({ width, height });
   png.data = Buffer.from(rgba);
   const pngBuffer = PNG.sync.write(png, { deflateLevel: 3 });
-
   const digest = crypto.createHash("sha256").update(pngBuffer).digest("hex");
-  const jitter = (Math.random() - 0.5) * 0.02;
-  const evasionScore = Math.min(0.99, Math.max(0.0, 0.55 + epsilon * 13 + jitter));
-  const psnr = Math.min(45.0, Math.max(28.0, 43.0 - epsilon * 120));
 
   return {
     pngBuffer,
     hashId: `0x${digest}`,
-    evasionScore,
-    psnr,
+    psnr: Number(psnr.toFixed(2)),
     width,
     height,
   };

@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { applyFgsmPerturbation } from "@/lib/perturbation";
+import { applySimulatedPerturbation } from "@/lib/perturbation";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { appendServerAudit } from "@/lib/server-audit";
+import type { ShieldResult } from "@/lib/types";
 import {
   detectImageSignature,
   MAX_IMAGE_BYTES,
@@ -7,9 +10,18 @@ import {
   validateBackendUrl,
 } from "@/lib/validation";
 
-const REQUEST_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 60_000;
 
 export async function POST(request: NextRequest) {
+  const ip = getClientIp(request.headers);
+  const rl = checkRateLimit(`shield:${ip}`, 20, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Quá nhiều yêu cầu Shield. Vui lòng thử lại sau." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+    );
+  }
+
   let formData: FormData;
   try {
     formData = await request.formData();
@@ -37,7 +49,8 @@ export async function POST(request: NextRequest) {
 
   const parsedMeta = shieldMetaSchema.safeParse({
     epsilon: formData.get("epsilon"),
-    mockMode: formData.get("mockMode") !== "false",
+    method: formData.get("method")?.toString() || "FGSM",
+    mockMode: formData.get("mockMode") === "true",
     backendUrl: formData.get("backendUrl")?.toString() || undefined,
   });
 
@@ -55,15 +68,29 @@ export async function POST(request: NextRequest) {
   const detectedMime = detectImageSignature(bytes);
   if (!detectedMime) {
     return NextResponse.json(
-      { error: "Định dạng ảnh không được hỗ trợ. Chỉ chấp nhận PNG, JPEG hoặc WebP." },
+      {
+        error:
+          "Định dạng ảnh không được hỗ trợ. Chỉ chấp nhận PNG, JPEG hoặc WebP.",
+      },
       { status: 415 }
     );
   }
 
-  const { epsilon, mockMode, backendUrl } = parsedMeta.data;
-  const resolvedBackend = backendUrl?.trim() || process.env.FASTAPI_BASE_URL?.trim();
+  const { epsilon, method, mockMode, backendUrl } = parsedMeta.data;
+  const resolvedBackend =
+    backendUrl?.trim() || process.env.FASTAPI_BASE_URL?.trim();
 
-  if (!mockMode && resolvedBackend) {
+  if (!mockMode) {
+    if (!resolvedBackend) {
+      return NextResponse.json(
+        {
+          error:
+            "Không xử lý được: chưa cấu hình máy chủ AI FastAPI. Vui lòng kết nối backend hoặc bật chế độ mô phỏng để thử nghiệm UI.",
+        },
+        { status: 503 }
+      );
+    }
+
     const urlCheck = validateBackendUrl(resolvedBackend);
     if (!urlCheck.valid || !urlCheck.normalized) {
       return NextResponse.json(
@@ -75,60 +102,152 @@ export async function POST(request: NextRequest) {
     try {
       const forwardForm = new FormData();
       forwardForm.append("epsilon", epsilon.toFixed(2));
+      forwardForm.append("method", method);
       forwardForm.append(
         "image",
         new Blob([bytes], { type: detectedMime }),
         imageEntry.name || "portrait.png"
       );
 
-      const upstream = await fetch(`${urlCheck.normalized}/api/shield/protect`, {
-        method: "POST",
-        body: forwardForm,
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      const upstream = await fetch(
+        `${urlCheck.normalized}/api/shield/protect`,
+        {
+          method: "POST",
+          body: forwardForm,
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        }
+      );
+
+      if (!upstream.ok) {
+        const errPayload = (await upstream.json().catch(() => ({}))) as {
+          detail?: string;
+          error?: string;
+        };
+        return NextResponse.json(
+          {
+            error:
+              errPayload.detail ||
+              errPayload.error ||
+              `Không xử lý được: máy chủ AI trả về lỗi HTTP ${upstream.status}.`,
+          },
+          { status: 502 }
+        );
+      }
+
+      const payload = (await upstream.json()) as Record<string, unknown>;
+      const result: ShieldResult = {
+        protectedImageUrl: String(payload.protected_image_url ?? ""),
+        localProtectedUrl: String(payload.protected_image_url ?? ""),
+        evasionScore:
+          typeof payload.evasion_score === "number"
+            ? payload.evasion_score
+            : null,
+        jpegEvasionScore:
+          typeof payload.jpeg_evasion_score === "number"
+            ? payload.jpeg_evasion_score
+            : null,
+        psnr: typeof payload.psnr === "number" ? payload.psnr : null,
+        ssim: typeof payload.ssim === "number" ? payload.ssim : null,
+        hashId: String(payload.hash_id ?? ""),
+        epsilon: Number(payload.epsilon ?? epsilon),
+        method:
+          payload.method === "PGD" || payload.method === "FGSM"
+            ? payload.method
+            : method,
+        surrogateModel:
+          typeof payload.surrogate_model === "string"
+            ? payload.surrogate_model
+            : undefined,
+        transferModel:
+          typeof payload.transfer_model === "string"
+            ? payload.transfer_model
+            : undefined,
+        processingMs:
+          typeof payload.processing_ms === "number"
+            ? payload.processing_ms
+            : undefined,
+        createdAt: String(payload.created_at ?? new Date().toISOString()),
+        isSimulated: false,
+        note: typeof payload.note === "string" ? payload.note : undefined,
+      };
+
+      const auditEntry = appendServerAudit({
+        type: "shield",
+        status: "protected",
+        title: `Ảnh đã được Shield (${result.method}) bảo vệ`,
+        subtitle: `${result.method} ε=${result.epsilon.toFixed(2)}${
+          result.evasionScore != null
+            ? ` · Đánh lừa ${(result.evasionScore * 100).toFixed(1)}%`
+            : ""
+        }${result.psnr != null ? ` · PSNR ${result.psnr.toFixed(1)} dB` : ""}`,
+        timestamp: result.createdAt,
+        shield: { ...result, protectedImageUrl: "", localProtectedUrl: undefined },
+        isSimulated: false,
       });
 
-      if (upstream.ok) {
-        const payload = (await upstream.json()) as Record<string, unknown>;
-        return NextResponse.json({
-          protectedImageUrl: String(payload.protected_image_url ?? ""),
-          evasionScore: Number(payload.evasion_score ?? 0),
-          psnr: Number(payload.psnr ?? 0),
-          hashId: String(payload.hash_id ?? ""),
-          epsilon: Number(payload.epsilon ?? epsilon),
-          createdAt: String(payload.created_at ?? new Date().toISOString()),
-          usedMock: false,
-        });
-      }
+      return NextResponse.json({
+        ...result,
+        hashId: auditEntry.hashId,
+      });
     } catch {
-      // Fallback gracefully to on-server FGSM simulation, matching Flutter ApiService.
+      return NextResponse.json(
+        {
+          error:
+            "Không xử lý được: máy chủ AI FastAPI không phản hồi hoặc quá thời gian chờ.",
+        },
+        { status: 503 }
+      );
     }
   }
 
+  // Explicit simulation mode: clearly labeled, NO fabricated evasion score
   if (detectedMime === "image/webp") {
     return NextResponse.json(
       {
         error:
-          "Trình xử lý cục bộ yêu cầu PNG hoặc JPEG (trình duyệt sẽ tự chuyển đổi WebP).",
+          "Trình xử lý mô phỏng yêu cầu PNG hoặc JPEG (trình duyệt sẽ tự chuyển đổi WebP).",
       },
       { status: 415 }
     );
   }
 
-  // Brief processing latency for realistic feedback in simulation mode
-  await new Promise((resolve) => setTimeout(resolve, 550));
-
   try {
-    const output = applyFgsmPerturbation(bytes, detectedMime, epsilon);
+    const output = applySimulatedPerturbation(bytes, detectedMime, epsilon);
     const dataUrl = `data:image/png;base64,${output.pngBuffer.toString("base64")}`;
-    return NextResponse.json({
+    const createdAt = new Date().toISOString();
+
+    const simResult: ShieldResult = {
       protectedImageUrl: dataUrl,
       localProtectedUrl: dataUrl,
-      evasionScore: output.evasionScore,
+      evasionScore: null,
+      jpegEvasionScore: null,
       psnr: output.psnr,
+      ssim: null,
       hashId: output.hashId,
       epsilon,
-      createdAt: new Date().toISOString(),
-      usedMock: true,
+      method,
+      createdAt,
+      isSimulated: true,
+      note: "Chế độ mô phỏng (không chạy mô hình AI): chưa đo được tỷ lệ đánh lừa và SSIM.",
+    };
+
+    const auditEntry = appendServerAudit({
+      type: "shield",
+      status: "protected",
+      title: "[Mô phỏng] Ảnh thử nghiệm nhiễu cục bộ",
+      subtitle: `Mô phỏng ε=${epsilon.toFixed(2)} · PSNR đo thật ${output.psnr.toFixed(1)} dB`,
+      timestamp: createdAt,
+      shield: {
+        ...simResult,
+        protectedImageUrl: "",
+        localProtectedUrl: undefined,
+      },
+      isSimulated: true,
+    });
+
+    return NextResponse.json({
+      ...simResult,
+      hashId: auditEntry.hashId,
     });
   } catch {
     return NextResponse.json(

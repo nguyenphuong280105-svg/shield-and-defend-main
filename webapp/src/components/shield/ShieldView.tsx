@@ -17,8 +17,8 @@ import {
   Zap,
 } from "lucide-react";
 import { formatPercent } from "@/lib/formatters";
-import { useAppStore } from "@/lib/store";
-import type { ShieldResult } from "@/lib/types";
+import { cacheSessionImage, useAppStore } from "@/lib/store";
+import type { ShieldMethod, ShieldResult } from "@/lib/types";
 import { BeforeAfterSlider } from "@/components/shield/BeforeAfterSlider";
 import { HashIdCard, StatusBadge } from "@/components/ui/Primitives";
 
@@ -43,7 +43,6 @@ async function normalizeUploadFile(file: File): Promise<{
     return { uploadFile: file, previewUrl };
   }
 
-  // Convert WebP/HEIC/BMP etc. to PNG using browser canvas for reliable server processing
   const convertedBlob = await new Promise<Blob>((resolve, reject) => {
     const img = new window.Image();
     img.onload = () => {
@@ -81,7 +80,7 @@ async function normalizeUploadFile(file: File): Promise<{
 }
 
 export function ShieldView() {
-  const { config, addShield, showToast } = useAppStore();
+  const { config, refreshAudit, showToast } = useAppStore();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
 
@@ -90,37 +89,34 @@ export function ShieldView() {
     null
   );
   const [epsilon, setEpsilon] = useState<number>(0.03);
+  const [method, setMethod] = useState<ShieldMethod>("FGSM");
   const [processing, setProcessing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [result, setResult] = useState<ShieldResult | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
 
-  const handleFileSelected = useCallback(
-    async (file: File) => {
-      setErrorMessage(null);
-      if (!file.type.startsWith("image/")) {
-        setErrorMessage("Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WebP).");
-        return;
-      }
-      if (file.size > 15 * 1024 * 1024) {
-        setErrorMessage("Kích thước ảnh tối đa là 15 MB.");
-        return;
-      }
+  const handleFileSelected = useCallback(async (file: File) => {
+    setErrorMessage(null);
+    if (!file.type.startsWith("image/")) {
+      setErrorMessage("Vui lòng chọn tệp hình ảnh hợp lệ (JPG, PNG, WebP).");
+      return;
+    }
+    if (file.size > 15 * 1024 * 1024) {
+      setErrorMessage("Kích thước ảnh tối đa là 15 MB.");
+      return;
+    }
 
-      try {
-        const { uploadFile, previewUrl } = await normalizeUploadFile(file);
-        setSelectedFile(uploadFile);
-        setOriginalPreviewUrl(previewUrl);
-        setResult(null);
-      } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : "Không thể đọc tệp ảnh.";
-        setErrorMessage(msg);
-      }
-    },
-    []
-  );
+    try {
+      const { uploadFile, previewUrl } = await normalizeUploadFile(file);
+      setSelectedFile(uploadFile);
+      setOriginalPreviewUrl(previewUrl);
+      setResult(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Không thể đọc tệp ảnh.";
+      setErrorMessage(msg);
+    }
+  }, []);
 
   const handleProtect = async () => {
     if (!selectedFile || !originalPreviewUrl || processing) return;
@@ -132,6 +128,7 @@ export function ShieldView() {
       const formData = new FormData();
       formData.append("image", selectedFile);
       formData.append("epsilon", epsilon.toFixed(2));
+      formData.append("method", method);
       formData.append("mockMode", String(config.mockMode));
       if (!config.mockMode) {
         formData.append("backendUrl", config.baseUrl);
@@ -147,16 +144,26 @@ export function ShieldView() {
         throw new Error(data.error || `Lỗi máy chủ (${response.status})`);
       }
 
+      const protectedUrl =
+        data.localProtectedUrl || data.protectedImageUrl || originalPreviewUrl;
+      if (data.hashId && protectedUrl.startsWith("data:")) {
+        cacheSessionImage(data.hashId, protectedUrl);
+      }
+
       const shieldResult: ShieldResult = {
         ...data,
         localOriginalUrl: originalPreviewUrl,
-        localProtectedUrl:
-          data.localProtectedUrl || data.protectedImageUrl || originalPreviewUrl,
+        localProtectedUrl: protectedUrl,
       };
 
-      addShield(shieldResult);
       setResult(shieldResult);
-      showToast("Ảnh đã được bảo vệ bằng nhiễu FGSM.", "success");
+      await refreshAudit();
+      showToast(
+        shieldResult.isSimulated
+          ? "Đã tạo ảnh thử nghiệm ở chế độ mô phỏng."
+          : `Ảnh đã được bảo vệ bằng ${shieldResult.method ?? method}.`,
+        shieldResult.isSimulated ? "warning" : "success"
+      );
 
       setTimeout(() => {
         resultRef.current?.scrollIntoView({
@@ -168,7 +175,7 @@ export function ShieldView() {
       const msg =
         err instanceof Error ? err.message : "Xử lý Shield thất bại.";
       setErrorMessage(msg);
-      showToast(`Xử lý Shield thất bại: ${msg}`, "danger");
+      showToast(msg, "danger");
     } finally {
       setProcessing(false);
     }
@@ -225,7 +232,7 @@ export function ShieldView() {
             Shield · Bảo vệ ảnh
           </h1>
           <p className="text-[12.5px] text-[#4A5860]">
-            Bảo vệ ảnh bằng nhiễu đối nghịch FGSM
+            Tạo nhiễu đối nghịch FGSM / PGD chống nhận diện khuôn mặt AI
           </p>
         </div>
       </div>
@@ -251,7 +258,7 @@ export function ShieldView() {
           <StepCard
             number={1}
             title="Chọn ảnh chân dung"
-            subtitle="Ảnh gốc không rời khỏi máy chủ bảo vệ nội bộ khi dùng chế độ mô phỏng."
+            subtitle="Ảnh chỉ xử lý trong phiên hiện tại, không lưu dài hạn trên máy chủ."
           >
             <input
               ref={fileInputRef}
@@ -351,10 +358,44 @@ export function ShieldView() {
           {/* Step 2 */}
           <StepCard
             number={2}
-            title="Mức nhiễu đối nghịch (ε)"
-            subtitle="Cân bằng giữa độ vô hình và khả năng chống AI."
+            title="Thuật toán & Mức nhiễu (ε)"
+            subtitle="Chọn FGSM (1 bước) hoặc PGD (đa bước lặp) để so sánh hiệu quả."
           >
-            <div className="space-y-3">
+            <div className="space-y-3.5">
+              {/* Method selector */}
+              <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Thuật toán tạo nhiễu">
+                {(["FGSM", "PGD"] as const).map((m) => {
+                  const active = method === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setMethod(m)}
+                      className={`rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                        active
+                          ? "border-[#175A6B] bg-[#175A6B]/12"
+                          : "border-[#E6DDCD] bg-[#F0E9DC] hover:border-[#CFC3AE]"
+                      }`}
+                    >
+                      <div
+                        className={`font-mono-code text-[13.5px] font-bold ${
+                          active ? "text-[#175A6B]" : "text-[#1D2930]"
+                        }`}
+                      >
+                        {m}
+                      </div>
+                      <div className="text-[11.5px] text-[#4A5860]">
+                        {m === "FGSM"
+                          ? "Nhanh (1 bước gradient)"
+                          : "Mạnh (PGD 10 bước)"}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
               <div className="flex flex-wrap items-center gap-2.5">
                 <span className="font-mono-code text-[18px] font-bold text-[#175A6B]">
                   ε = {epsilon.toFixed(2)}
@@ -421,8 +462,8 @@ export function ShieldView() {
                 />
                 <p className="text-[12.5px] leading-relaxed text-[#4A5860]">
                   ε càng cao thì ảnh càng khó bị AI nhận diện nhưng có thể xuất
-                  hiện nhiễu nhẹ. Mức 0.03 là lựa chọn tối ưu cho hầu hết ảnh
-                  chân dung.
+                  hiện nhiễu nhẹ. Mức 0.03 cân bằng tốt giữa PSNR/SSIM và khả
+                  năng đánh lừa.
                 </p>
               </div>
             </div>
@@ -431,8 +472,8 @@ export function ShieldView() {
           {/* Step 3 */}
           <StepCard
             number={3}
-            title="Kích hoạt & so sánh"
-            subtitle="FGSM tạo nhiễu tối ưu để đánh lừa mô hình nhận diện ảnh."
+            title="Kích hoạt & đo lường"
+            subtitle="Tạo nhiễu trên mô hình đại diện và đo đánh lừa trên mô hình kiểm chứng độc lập."
           >
             <button
               type="button"
@@ -443,12 +484,12 @@ export function ShieldView() {
               {processing ? (
                 <>
                   <Loader2 className="h-[18px] w-[18px] animate-spin" aria-hidden="true" />
-                  <span>Đang tối ưu nhiễu FGSM...</span>
+                  <span>Đang tối ưu nhiễu {method}...</span>
                 </>
               ) : (
                 <>
                   <Zap className="h-5 w-5" aria-hidden="true" />
-                  <span>Kích hoạt Shield</span>
+                  <span>Kích hoạt Shield ({method})</span>
                 </>
               )}
             </button>
@@ -466,15 +507,23 @@ export function ShieldView() {
             <div className="paper-card border-[#175A6B]/25 p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-[15px] font-bold text-[#1D2930]">
-                  Kết quả so sánh
+                  Kết quả so sánh ({result.method ?? method})
                 </h2>
-                <StatusBadge
-                  label={`Chống nhận diện ${(result.evasionScore * 100).toFixed(
-                    0
-                  )}%`}
-                  tone={result.evasionScore >= 0.9 ? "success" : "warning"}
-                  icon={<EyeOff className="h-3.5 w-3.5" />}
-                />
+                {result.isSimulated ? (
+                  <StatusBadge
+                    label="MÔ PHỎNG"
+                    tone="warning"
+                    icon={<FlaskConical className="h-3.5 w-3.5" />}
+                  />
+                ) : result.evasionScore != null ? (
+                  <StatusBadge
+                    label={`Đánh lừa ${(result.evasionScore * 100).toFixed(0)}%`}
+                    tone={result.evasionScore >= 0.7 ? "success" : "warning"}
+                    icon={<EyeOff className="h-3.5 w-3.5" />}
+                  />
+                ) : (
+                  <StatusBadge label="Đã xử lý" tone="info" />
+                )}
               </div>
 
               <div className="mt-3 rounded-[16px] bg-[#12171A] p-1.5">
@@ -483,7 +532,7 @@ export function ShieldView() {
                     <BeforeAfterSlider
                       beforeSrc={originalPreviewUrl}
                       afterSrc={result.localProtectedUrl}
-                      overlayLabel={`FGSM ε=${result.epsilon.toFixed(2)}`}
+                      overlayLabel={`${result.method ?? method} ε=${result.epsilon.toFixed(2)}`}
                     />
                   ) : (
                     <div className="flex aspect-[4/5] items-center justify-center text-[13px] text-[#A9B4B8]">
@@ -498,33 +547,71 @@ export function ShieldView() {
                 và ảnh đã chèn nhiễu.
               </p>
 
-              <div className="mt-4 grid grid-cols-3 gap-2.5">
+              <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                 <ResultStat
-                  label="Chống AI"
-                  value={formatPercent(result.evasionScore)}
-                  color="#2C7A52"
+                  label="Đánh lừa (Gốc)"
+                  value={
+                    result.evasionScore != null
+                      ? formatPercent(result.evasionScore)
+                      : "Chưa đo"
+                  }
+                  color={result.evasionScore != null ? "#2C7A52" : "#5F6A71"}
+                />
+                <ResultStat
+                  label="Sau nén JPEG"
+                  value={
+                    result.jpegEvasionScore != null
+                      ? formatPercent(result.jpegEvasionScore)
+                      : "Chưa đo"
+                  }
+                  color={result.jpegEvasionScore != null ? "#175A6B" : "#5F6A71"}
                 />
                 <ResultStat
                   label="PSNR"
-                  value={`${result.psnr.toFixed(1)} dB`}
+                  value={
+                    result.psnr != null ? `${result.psnr.toFixed(1)} dB` : "Chưa đo"
+                  }
                   color="#175A6B"
                 />
                 <ResultStat
-                  label="Epsilon"
-                  value={result.epsilon.toFixed(2)}
-                  color="#9A5B3F"
+                  label="SSIM"
+                  value={
+                    result.ssim != null ? result.ssim.toFixed(3) : "Chưa đo"
+                  }
+                  color={result.ssim != null ? "#9A5B3F" : "#5F6A71"}
                 />
               </div>
+
+              {!result.isSimulated && (result.surrogateModel || result.transferModel) && (
+                <div className="mt-3 rounded-xl border border-[#E6DDCD] bg-[#F0E9DC]/70 px-3.5 py-2.5 text-[12px] text-[#4A5860] space-y-1">
+                  {result.surrogateModel && (
+                    <div>
+                      Mô hình tạo nhiễu: <strong className="text-[#1D2930]">{result.surrogateModel}</strong>
+                    </div>
+                  )}
+                  {result.transferModel && (
+                    <div>
+                      Mô hình kiểm chứng chéo: <strong className="text-[#1D2930]">{result.transferModel}</strong>
+                    </div>
+                  )}
+                  {result.processingMs != null && (
+                    <div>
+                      Thời gian xử lý: <span className="font-mono-code font-semibold">{result.processingMs} ms</span>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="mt-3">
                 <HashIdCard hashId={result.hashId} />
               </div>
 
-              {result.usedMock && (
-                <div className="mt-3 flex items-center gap-2 text-[12px] text-[#8A5A12]">
-                  <FlaskConical className="h-4 w-4 shrink-0" aria-hidden="true" />
+              {result.isSimulated && (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-[#8A5A12]/35 bg-[#8A5A12]/10 p-3 text-[12px] text-[#8A5A12]">
+                  <FlaskConical className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>
-                    Kết quả mô phỏng trên máy chủ web (chưa gọi backend FastAPI).
+                    {result.note ||
+                      "Kết quả mô phỏng (không chạy mô hình AI thật). Không có số liệu đánh lừa thực tế."}
                   </span>
                 </div>
               )}
@@ -594,9 +681,9 @@ function ResultStat({
 }) {
   return (
     <div className="rounded-xl border border-[#E6DDCD] bg-[#F0E9DC] p-2.5">
-      <div className="truncate text-[11.5px] text-[#5F6A71]">{label}</div>
+      <div className="truncate text-[11px] text-[#5F6A71]">{label}</div>
       <div
-        className="font-mono-code mt-1 text-[13.5px] font-bold"
+        className="font-mono-code mt-1 text-[13px] font-bold"
         style={{ color }}
       >
         {value}

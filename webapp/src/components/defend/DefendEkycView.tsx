@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
+  AlertCircle,
   FlaskConical,
   Lightbulb,
   Loader2,
@@ -29,7 +30,7 @@ import { StatusBadge } from "@/components/ui/Primitives";
 
 type FlowState = "idle" | "initializing" | "recording" | "analyzing";
 
-const RECORD_DURATION_MS = 5000;
+const DURATION_OPTIONS = [10, 15, 20, 30] as const;
 
 export function DefendEkycView({
   isActive,
@@ -38,7 +39,7 @@ export function DefendEkycView({
   isActive: boolean;
   onResult: (result: VerificationResult) => void;
 }) {
-  const { config, addVerification, showToast } = useAppStore();
+  const { config, refreshAudit, showToast } = useAppStore();
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -50,22 +51,20 @@ export function DefendEkycView({
   const [challenge, setChallenge] = useState<string>(() =>
     generateChallengeCode()
   );
+  const [durationSec, setDurationSec] = useState<number>(10);
+  const [consentGiven, setConsentGiven] = useState(false);
   const [status, setStatus] = useState("Camera sẽ khởi động khi bạn bắt đầu.");
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
-  const [secondsLeft, setSecondsLeft] = useState(5);
+  const [secondsLeft, setSecondsLeft] = useState(10);
   const [cameraReady, setCameraReady] = useState(false);
-  const [simulated, setSimulated] = useState(false);
   const [isVirtualCam, setIsVirtualCam] = useState(false);
-  const [permissionDialogOpen, setPermissionDialogOpen] = useState(false);
 
   const busy = flow !== "idle";
   const phaseMeta = getPhaseMeta(phase);
 
   const stopMedia = useCallback(() => {
-    if (
-      recorderRef.current &&
-      recorderRef.current.state !== "inactive"
-    ) {
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
       try {
         recorderRef.current.stop();
       } catch {
@@ -89,11 +88,10 @@ export function DefendEkycView({
     setPhase("idle");
     setStatus("Camera sẽ khởi động khi bạn bắt đầu.");
     setProgress(0);
-    setSecondsLeft(5);
+    setSecondsLeft(durationSec);
     setCameraReady(false);
-    setSimulated(false);
     setIsVirtualCam(false);
-  }, [stopMedia]);
+  }, [durationSec, stopMedia]);
 
   useEffect(() => {
     if (!isActive) {
@@ -108,28 +106,51 @@ export function DefendEkycView({
     };
   }, [stopMedia]);
 
-  const runCountdown = useCallback(
-    async (options: { isSimulated: boolean; virtualCamDetected: boolean }) => {
+  const runRecordingAndVerify = useCallback(
+    async (options: { virtualCamDetected: boolean; simOnly: boolean }) => {
       const token = ++sessionTokenRef.current;
-      const useSim = options.isSimulated;
+      const totalMs = durationSec * 1000;
 
+      setErrorBanner(null);
       setFlow("recording");
       setPhase("scanning");
       setProgress(0);
-      setSecondsLeft(5);
-      setSimulated(useSim);
+      setSecondsLeft(durationSec);
       setStatus(
-        useSim
-          ? "Đang mô phỏng ghi video + âm thanh trong 5 giây..."
-          : "Đang quay video và ghi âm micro..."
+        options.simOnly
+          ? `Đang chạy phiên mô phỏng ${durationSec} giây...`
+          : `Đang quay video & ghi âm micro (${durationSec} giây)...`
       );
 
-      let recordedChunks: Blob[] = [];
+      const recordedChunks: Blob[] = [];
       let recorderDonePromise: Promise<Blob | null> | null = null;
 
-      if (!useSim && streamRef.current && typeof MediaRecorder !== "undefined") {
+      if (!options.simOnly) {
+        if (!streamRef.current || typeof MediaRecorder === "undefined") {
+          setFlow("idle");
+          setPhase("warning");
+          const msg =
+            "Không xác thực được: trình duyệt không hỗ trợ ghi hình MediaRecorder.";
+          setStatus(msg);
+          setErrorBanner(msg);
+          return;
+        }
+
         try {
-          const recorder = new MediaRecorder(streamRef.current);
+          const preferredMime = MediaRecorder.isTypeSupported(
+            "video/webm;codecs=vp8,opus"
+          )
+            ? "video/webm;codecs=vp8,opus"
+            : MediaRecorder.isTypeSupported("video/webm")
+            ? "video/webm"
+            : MediaRecorder.isTypeSupported("video/mp4")
+            ? "video/mp4"
+            : "";
+
+          const recorder = preferredMime
+            ? new MediaRecorder(streamRef.current, { mimeType: preferredMime })
+            : new MediaRecorder(streamRef.current);
+
           recorderRef.current = recorder;
           recorderDonePromise = new Promise<Blob | null>((resolve) => {
             recorder.ondataavailable = (ev) => {
@@ -152,26 +173,29 @@ export function DefendEkycView({
           });
           recorder.start(250);
         } catch {
-          recordedChunks = [];
-          recorderDonePromise = null;
-          setSimulated(true);
-          setStatus("Không ghi được video. Đang mô phỏng phiên eKYC...");
+          setFlow("idle");
+          setPhase("warning");
+          const msg =
+            "Không xác thực được: không thể khởi tạo bộ ghi video/âm thanh.";
+          setStatus(msg);
+          setErrorBanner(msg);
+          return;
         }
       }
 
       const startedAt = Date.now();
       while (sessionTokenRef.current === token) {
-        await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setTimeout(r, 150));
         if (sessionTokenRef.current !== token) return;
         const elapsed = Date.now() - startedAt;
-        const ratio = Math.min(1, Math.max(0, elapsed / RECORD_DURATION_MS));
+        const ratio = Math.min(1, Math.max(0, elapsed / totalMs));
         const left = Math.min(
-          5,
-          Math.max(0, Math.ceil((RECORD_DURATION_MS - elapsed) / 1000))
+          durationSec,
+          Math.max(0, Math.ceil((totalMs - elapsed) / 1000))
         );
         setProgress(ratio);
         setSecondsLeft(left);
-        if (elapsed >= RECORD_DURATION_MS) break;
+        if (elapsed >= totalMs) break;
       }
 
       if (sessionTokenRef.current !== token) return;
@@ -192,17 +216,31 @@ export function DefendEkycView({
 
       if (sessionTokenRef.current !== token) return;
 
+      if (!options.simOnly && (!recordedBlob || recordedBlob.size === 0)) {
+        setFlow("idle");
+        setPhase("warning");
+        const msg =
+          "Không xác thực được: không thu được dữ liệu video từ camera.";
+        setStatus(msg);
+        setErrorBanner(msg);
+        return;
+      }
+
       setFlow("analyzing");
       setPhase("scanning");
       setProgress(1);
-      setStatus("Đang phân tích rPPG, A/V Sync và nguồn camera...");
+      setStatus("Đang phân tích rPPG (POS/CHROM), khẩu hình & giọng đọc...");
 
       try {
         const formData = new FormData();
         formData.append("challenge_code", challenge);
+        formData.append("consent_given", String(consentGiven));
+        formData.append("duration_sec", String(durationSec));
         formData.append(
           "device_info",
-          typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 180) : "Web"
+          typeof navigator !== "undefined"
+            ? navigator.userAgent.slice(0, 180)
+            : "Web"
         );
         formData.append("mockMode", String(config.mockMode));
         formData.append(
@@ -213,9 +251,10 @@ export function DefendEkycView({
           formData.append("backendUrl", config.baseUrl);
         }
         if (recordedBlob && recordedBlob.size > 0) {
+          const ext = recordedBlob.type.includes("mp4") ? "mp4" : "webm";
           formData.append(
             "video",
-            new File([recordedBlob], `ekyc_${Date.now()}.webm`, {
+            new File([recordedBlob], `ekyc_${Date.now()}.${ext}`, {
               type: recordedBlob.type || "video/webm",
             })
           );
@@ -228,77 +267,100 @@ export function DefendEkycView({
         const data = (await res.json()) as VerificationResult & {
           error?: string;
         };
+
+        await refreshAudit();
+
         if (!res.ok) {
-          throw new Error(data.error || `Lỗi máy chủ (${res.status})`);
+          setFlow("idle");
+          setPhase("warning");
+          const msg =
+            data.reason ||
+            data.error ||
+            "Không xác thực được: máy chủ AI gặp lỗi.";
+          setStatus(msg);
+          setErrorBanner(msg);
+          showToast(msg, "danger");
+          if (data.verdict === "UNVERIFIED") {
+            onResult(data);
+          }
+          return;
         }
 
         if (sessionTokenRef.current !== token) return;
 
-        addVerification(data);
         setFlow("idle");
-        setPhase("ready");
+        setPhase(data.verdict === "PASS" ? "ready" : "warning");
         setProgress(1);
-        setStatus(
-          data.verdict === "PASS"
-            ? "Xác thực hoàn tất. Kết quả hợp lệ."
-            : "Xác thực hoàn tất. Phát hiện dấu hiệu giả mạo."
-        );
+        setStatus(data.reason || "Phân tích hoàn tất.");
         onResult(data);
-      } catch (err) {
+      } catch {
         if (sessionTokenRef.current !== token) return;
         const msg =
-          err instanceof Error ? err.message : "Phân tích eKYC thất bại.";
+          "Không xác thực được: không thể kết nối tới máy chủ phân tích.";
         setFlow("idle");
         setPhase("warning");
-        setStatus("Phân tích thất bại. Vui lòng thử lại.");
-        showToast(`Phân tích eKYC thất bại: ${msg}`, "danger");
+        setStatus(msg);
+        setErrorBanner(msg);
+        showToast(msg, "danger");
       }
     },
-    [addVerification, challenge, config.baseUrl, config.mockMode, onResult, showToast]
+    [
+      challenge,
+      config.baseUrl,
+      config.mockMode,
+      consentGiven,
+      durationSec,
+      onResult,
+      refreshAudit,
+      showToast,
+    ]
   );
 
   const prepareAndStart = async () => {
+    if (!consentGiven) {
+      setErrorBanner(
+        "Vui lòng đánh dấu đồng ý thu khuôn mặt và giọng nói trước khi bắt đầu."
+      );
+      return;
+    }
+
+    setErrorBanner(null);
     setFlow("initializing");
     setPhase("scanning");
-    setStatus("Đang khởi động camera và kiểm tra quyền...");
+    setStatus("Đang khởi động camera, micro và kiểm tra quyền...");
     setProgress(0);
+
+    if (config.mockMode) {
+      await runRecordingAndVerify({
+        virtualCamDetected: false,
+        simOnly: true,
+      });
+      return;
+    }
 
     if (
       typeof navigator === "undefined" ||
       !navigator.mediaDevices?.getUserMedia
     ) {
-      setSimulated(true);
-      setCameraReady(false);
-      showToast(
-        "Trình duyệt không hỗ trợ camera. Chuyển sang chế độ mô phỏng.",
-        "warning"
-      );
-      await runCountdown({ isSimulated: true, virtualCamDetected: false });
+      setFlow("idle");
+      setPhase("warning");
+      const msg =
+        "Không xác thực được: trình duyệt không hỗ trợ truy cập camera/micro (cần HTTPS hoặc localhost).";
+      setStatus(msg);
+      setErrorBanner(msg);
       return;
     }
 
     try {
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
-          audio: true,
-        });
-      } catch (firstErr) {
-        const errName = firstErr instanceof DOMException ? firstErr.name : "";
-        if (
-          errName === "NotAllowedError" ||
-          errName === "PermissionDeniedError" ||
-          errName === "SecurityError"
-        ) {
-          throw firstErr;
-        }
-        // Retry with video only if mic is unavailable
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "user" },
-          audio: false,
-        });
-      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: "user",
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+          frameRate: { ideal: 30 },
+        },
+        audio: true,
+      });
 
       streamRef.current = stream;
       const videoTrack = stream.getVideoTracks()[0];
@@ -313,44 +375,38 @@ export function DefendEkycView({
       }
 
       setCameraReady(true);
-      setSimulated(false);
       setPhase("ready");
-      setStatus("Camera sẵn sàng. Bắt đầu ghi 5 giây.");
       setFlow("idle");
 
-      await runCountdown({
-        isSimulated: false,
+      await runRecordingAndVerify({
         virtualCamDetected: virtualDetected,
+        simOnly: false,
       });
     } catch (err) {
+      setFlow("idle");
+      setPhase("warning");
       const errName = err instanceof DOMException ? err.name : "";
-      if (
-        errName === "NotAllowedError" ||
-        errName === "PermissionDeniedError"
-      ) {
-        setFlow("idle");
-        setPhase("warning");
-        setStatus("Cần quyền camera để thực hiện xác thực eKYC.");
-        setPermissionDialogOpen(true);
-        return;
-      }
-
-      setSimulated(true);
-      setCameraReady(false);
-      showToast(
-        "Không thể truy cập camera. Chuyển sang chế độ mô phỏng để tiếp tục.",
-        "warning"
-      );
-      await runCountdown({ isSimulated: true, virtualCamDetected: false });
+      const msg =
+        errName === "NotAllowedError" || errName === "PermissionDeniedError"
+          ? "Không xác thực được: bạn chưa cấp quyền Camera và Microphone."
+          : "Không xác thực được: không tìm thấy camera hoặc microphone khả dụng.";
+      setStatus(msg);
+      setErrorBanner(msg);
     }
   };
 
   const handlePrimaryAction = () => {
     if (busy) return;
-    if (cameraReady && streamRef.current) {
-      void runCountdown({
-        isSimulated: false,
+    if (!consentGiven) {
+      setErrorBanner(
+        "Vui lòng đánh dấu đồng ý thu khuôn mặt và giọng nói trước khi bắt đầu."
+      );
+      return;
+    }
+    if (!config.mockMode && cameraReady && streamRef.current) {
+      void runRecordingAndVerify({
         virtualCamDetected: isVirtualCam,
+        simOnly: false,
       });
       return;
     }
@@ -360,10 +416,8 @@ export function DefendEkycView({
   let buttonLabel = "Bắt đầu xác thực";
   if (flow === "initializing") buttonLabel = "Đang khởi động camera...";
   else if (flow === "recording") buttonLabel = `Đang ghi · còn ${secondsLeft}s`;
-  else if (flow === "analyzing") buttonLabel = "Đang phân tích đa lớp...";
-  else if (cameraReady) buttonLabel = "Ghi phiên eKYC mới";
-
-  const hardwareActive = cameraReady && !simulated;
+  else if (flow === "analyzing") buttonLabel = "Đang phân tích AI...";
+  else if (cameraReady) buttonLabel = `Ghi phiên eKYC mới (${durationSec}s)`;
 
   return (
     <div className="space-y-5">
@@ -378,16 +432,32 @@ export function DefendEkycView({
               Xác thực danh tính
             </h1>
             <p className="text-[12.5px] text-[#4A5860]">
-              eKYC · Kiểm tra người thật
+              eKYC · rPPG (POS/CHROM) + Đồng bộ khẩu hình &amp; đọc số
             </p>
           </div>
         </div>
         <StatusBadge
-          label="Trực tiếp"
-          tone="danger"
-          icon={<span className="h-2 w-2 rounded-full bg-[#A8261C]" />}
+          label={config.mockMode ? "Chế độ mô phỏng" : "Trực tiếp"}
+          tone={config.mockMode ? "warning" : "danger"}
+          icon={
+            config.mockMode ? (
+              <FlaskConical className="h-3.5 w-3.5" />
+            ) : (
+              <span className="h-2 w-2 rounded-full bg-[#A8261C]" />
+            )
+          }
         />
       </div>
+
+      {errorBanner && (
+        <div
+          role="alert"
+          className="flex items-start gap-3 rounded-xl border border-[#A8261C]/40 bg-[#A8261C]/10 p-3.5 text-[13px] text-[#A8261C]"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span className="flex-1">{errorBanner}</span>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
         {/* Left: Challenge + Viewfinder */}
@@ -409,7 +479,8 @@ export function DefendEkycView({
                   {formatSpacedCode(challenge)}
                 </div>
                 <p className="mt-1 text-[12px] text-[#5F6A71]">
-                  Hệ thống đối chiếu khẩu hình với sóng âm trong 4–5 giây.
+                  Hệ thống đo nhịp sống rPPG và đối chiếu khẩu hình + giọng đọc
+                  trong {durationSec} giây.
                 </p>
               </div>
               <button
@@ -418,7 +489,7 @@ export function DefendEkycView({
                 onClick={() => setChallenge(generateChallengeCode())}
                 title="Tạo mã mới"
                 aria-label="Tạo mã thử thách mới"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#9A5B3F] transition-colors hover:bg-[#9A5B3F]/12 disabled:text-[#5F6A71] disabled:hover:bg-transparent"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#9A5B3F] transition-colors hover:bg-[#9A5B3F]/12 disabled:text-[#5F6A71]"
               >
                 <RefreshCw className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -447,15 +518,15 @@ export function DefendEkycView({
                   }}
                 >
                   <div className="flex h-20 w-20 items-center justify-center rounded-full border border-[#5FBFA8]/40 bg-[#1D2529]/85 text-[#5FBFA8]">
-                    {simulated ? (
+                    {config.mockMode ? (
                       <FlaskConical className="h-9 w-9" aria-hidden="true" />
                     ) : (
                       <ScanFace className="h-9 w-9" aria-hidden="true" />
                     )}
                   </div>
                   <p className="mt-3.5 text-[13.5px] font-semibold text-[#A9B4B8]">
-                    {simulated
-                      ? "Chế độ mô phỏng camera"
+                    {config.mockMode
+                      ? "Đang bật chế độ mô phỏng"
                       : "Camera chưa hoạt động"}
                   </p>
                   <p
@@ -479,47 +550,116 @@ export function DefendEkycView({
           </div>
         </div>
 
-        {/* Right: Telemetry, Controls & Guidance */}
+        {/* Right: Duration, Consent, Telemetry, Controls */}
         <div className="space-y-4 lg:col-span-6">
           {/* Telemetry Pills */}
           <div className="flex flex-wrap gap-2">
             <TelemetryPill
               icon={<Activity className="h-3.5 w-3.5" />}
               label={
-                flow === "recording" ? "rPPG: Đang đo..." : "rPPG: Chờ tín hiệu"
+                flow === "recording" ? "rPPG: Đang thu..." : "rPPG: POS / CHROM"
               }
               color={flow === "recording" ? "#175A6B" : "#4A5860"}
             />
             <TelemetryPill
               icon={<Mic className="h-3.5 w-3.5" />}
               label={
-                flow === "recording" ? "Đồng bộ A/V: Đang ghi" : "Đồng bộ A/V: Chờ"
+                flow === "recording" ? "A/V & Giọng đọc: Đang ghi" : "A/V: Chờ"
               }
               color={flow === "recording" ? "#175A6B" : "#4A5860"}
             />
             <TelemetryPill
               icon={
-                hardwareActive ? (
+                cameraReady ? (
                   <Video className="h-3.5 w-3.5" />
                 ) : (
                   <VideoOff className="h-3.5 w-3.5" />
                 )
               }
               label={
-                hardwareActive
-                  ? "Camera: Phần cứng gốc"
-                  : simulated
-                  ? "Camera: Mô phỏng"
+                cameraReady
+                  ? isVirtualCam
+                    ? "Camera: Nghi camera ảo"
+                    : "Camera: Phần cứng"
                   : "Camera: Chưa kết nối"
               }
               color={
-                hardwareActive ? "#2C7A52" : simulated ? "#8A5A12" : "#4A5860"
+                cameraReady
+                  ? isVirtualCam
+                    ? "#A8261C"
+                    : "#2C7A52"
+                  : "#4A5860"
               }
             />
           </div>
 
-          {/* Status & Action Controls */}
+          {/* Duration selector (10-30s) */}
+          <div className="paper-card p-4 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[13.5px] font-semibold text-[#1D2930]">
+                Thời lượng ghi rPPG (10–30 giây)
+              </span>
+              <span className="font-mono-code text-[12px] font-bold text-[#175A6B]">
+                {durationSec}s
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-2">
+              {DURATION_OPTIONS.map((sec) => {
+                const selected = durationSec === sec;
+                return (
+                  <button
+                    key={sec}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setDurationSec(sec);
+                      setSecondsLeft(sec);
+                    }}
+                    className={`rounded-xl border py-2 font-mono-code text-[13px] font-semibold transition-colors ${
+                      selected
+                        ? "border-[#175A6B] bg-[#175A6B]/14 text-[#175A6B]"
+                        : "border-[#E6DDCD] bg-[#F0E9DC] text-[#4A5860] hover:border-[#CFC3AE]"
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Privacy Consent & Controls */}
           <div className="paper-card space-y-3.5 p-4">
+            <div className="rounded-xl border border-[#E6DDCD] bg-[#F0E9DC]/70 p-3.5 space-y-2.5">
+              <div className="flex items-start gap-2 text-[12px] leading-relaxed text-[#4A5860]">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#175A6B]" aria-hidden="true" />
+                <div>
+                  <strong className="text-[#1D2930]">Lưu trữ &amp; Quyền riêng tư:</strong>{" "}
+                  Video khuôn mặt và âm thanh chỉ được xử lý tạm thời trong bộ
+                  nhớ/phiên trên máy chủ AI và <strong>xoá ngay sau khi có kết quả</strong>{" "}
+                  (0 giây lưu trữ dài hạn). Chỉ mã băm kiểm toán (hash-chain) và
+                  điểm số ẩn danh được lưu.
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2.5 pt-1">
+                <input
+                  type="checkbox"
+                  checked={consentGiven}
+                  disabled={busy}
+                  onChange={(e) => {
+                    setConsentGiven(e.target.checked);
+                    if (e.target.checked) setErrorBanner(null);
+                  }}
+                  className="mt-0.5 h-4 w-4 rounded border-[#CFC3AE] text-[#175A6B] focus:ring-[#175A6B]"
+                />
+                <span className="text-[13px] font-semibold text-[#1D2930]">
+                  Tôi đồng ý cho hệ thống thu hình ảnh khuôn mặt và giọng nói để
+                  xác thực thực thể sống.
+                </span>
+              </label>
+            </div>
+
             <div
               className="flex items-center gap-2.5 rounded-xl border px-3.5 py-3"
               style={{ borderColor: `${phaseMeta.lightColor}4D` }}
@@ -556,9 +696,9 @@ export function DefendEkycView({
 
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || !consentGiven}
               onClick={handlePrimaryAction}
-              className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#175A6B] px-5 text-[15px] font-semibold text-white transition-colors hover:bg-[#104652] disabled:cursor-not-allowed disabled:bg-[#175A6B]/80"
+              className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#175A6B] px-5 text-[15px] font-semibold text-white transition-colors hover:bg-[#104652] disabled:cursor-not-allowed disabled:bg-[#E6DDCD] disabled:text-[#5F6A71]"
             >
               {busy ? (
                 <Loader2 className="h-[18px] w-[18px] animate-spin" aria-hidden="true" />
@@ -576,79 +716,13 @@ export function DefendEkycView({
               <span>Điều kiện xác thực tốt nhất</span>
             </div>
             <ul className="mt-2.5 space-y-1.5 text-[13px] leading-relaxed text-[#4A5860]">
-              <li>• Giữ khuôn mặt trong khung oval, nhìn thẳng vào camera.</li>
-              <li>
-                • Đảm bảo ánh sáng đều, tránh ngược sáng và không đeo khẩu trang.
-              </li>
-              <li>
-                • Đọc to dãy số, không che miệng để đồng bộ khẩu hình chính xác.
-              </li>
+              <li>• Giữ khuôn mặt ổn định trong khung oval, nhìn thẳng camera.</li>
+              <li>• Ánh sáng đều, tránh ngược sáng để tín hiệu rPPG rõ nét.</li>
+              <li>• Đọc rõ ràng từng chữ số của mã thử thách.</li>
             </ul>
-            <div className="mt-3 flex items-center gap-2 rounded-xl bg-[#F0E9DC] px-3 py-2.5 text-[12px] text-[#4A5860]">
-              <Lock className="h-4 w-4 shrink-0 text-[#175A6B]" aria-hidden="true" />
-              <span>
-                Video &amp; âm thanh chỉ dùng để đối chiếu, không lưu vĩnh viễn.
-              </span>
-            </div>
           </div>
         </div>
       </div>
-
-      {/* Camera Permission Denied Modal */}
-      {permissionDialogOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#12171A]/60 p-4 backdrop-blur-[2px]"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="permission-dialog-title"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-[#E6DDCD] bg-[#FFFCF5] p-6 shadow-2xl">
-            <h2
-              id="permission-dialog-title"
-              className="text-[18px] font-bold text-[#1D2930]"
-            >
-              Cần quyền camera &amp; micro
-            </h2>
-            <p className="mt-2 text-[13.5px] leading-relaxed text-[#4A5860]">
-              Trình duyệt chưa cho phép truy cập Camera/Microphone để quay video
-              liveness và đồng bộ khẩu hình – âm thanh. Hãy cấp quyền trên thanh
-              địa chỉ hoặc chạy ở chế độ mô phỏng.
-            </p>
-            <div className="mt-5 flex flex-wrap justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setPermissionDialogOpen(false)}
-                className="rounded-xl px-4 py-2.5 text-[14px] font-semibold text-[#175A6B] hover:bg-[#175A6B]/10"
-              >
-                Để sau
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPermissionDialogOpen(false);
-                  void runCountdown({
-                    isSimulated: true,
-                    virtualCamDetected: false,
-                  });
-                }}
-                className="rounded-xl border border-[#CFC3AE] bg-white px-4 py-2.5 text-[14px] font-semibold text-[#1D2930] hover:bg-[#F0E9DC]"
-              >
-                Dùng mô phỏng
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPermissionDialogOpen(false);
-                  void prepareAndStart();
-                }}
-                className="rounded-xl bg-[#175A6B] px-4 py-2.5 text-[14px] font-semibold text-white hover:bg-[#104652]"
-              >
-                Thử lại
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -1,41 +1,70 @@
-export type VerificationVerdict = "PASS" | "FAKE";
+export type VerificationVerdict =
+  | "PASS"
+  | "FAKE"
+  | "INCONCLUSIVE"
+  | "UNVERIFIED";
+
+export type ShieldMethod = "FGSM" | "PGD";
 
 export interface ShieldResult {
   protectedImageUrl: string;
-  evasionScore: number;
-  psnr: number;
+  evasionScore: number | null;
+  jpegEvasionScore?: number | null;
+  psnr: number | null;
+  ssim?: number | null;
   hashId: string;
   epsilon: number;
+  method?: ShieldMethod;
+  surrogateModel?: string;
+  transferModel?: string;
+  processingMs?: number;
   createdAt: string;
   localOriginalUrl?: string;
   localProtectedUrl?: string;
-  usedMock?: boolean;
+  isSimulated: boolean;
+  note?: string;
 }
 
 export interface VerificationResult {
   verdict: VerificationVerdict;
-  rppgScore: number;
-  avSyncScore: number;
+  rppgScore: number | null;
+  measuredBpm?: number | null;
+  rppgMethod?: string | null;
+  rppgSnrDb?: number | null;
+  avSyncScore: number | null;
+  spokenDigitsMatch?: boolean | null;
+  recognizedTranscript?: string | null;
   isVirtualCam: boolean;
+  durationSec?: number | null;
+  processingMs?: number;
   hashId: string;
   reason: string;
   challengeCode: string;
   createdAt: string;
-  usedMock?: boolean;
+  isSimulated: boolean;
 }
 
 export type AuditLogType = "ekyc" | "shield";
 
-export type AuditStatus = "pass" | "fake" | "protected" | "failed";
+export type AuditStatus =
+  | "pass"
+  | "fake"
+  | "inconclusive"
+  | "protected"
+  | "failed";
 
 export interface AuditLogItem {
   id: string;
+  seq?: number;
   type: AuditLogType;
   status: AuditStatus;
   timestamp: string;
   hashId: string;
+  prevHash?: string;
+  payloadJson?: string;
   title: string;
   subtitle: string;
+  isSimulated?: boolean;
   verification?: VerificationResult;
   shield?: ShieldResult;
   thumbnailUrl?: string;
@@ -49,7 +78,16 @@ export interface ApiConfig {
 export type TabId = "home" | "shield" | "defend" | "audit";
 
 export function getVerdictLabel(verdict: VerificationVerdict): string {
-  return verdict === "PASS" ? "Hợp lệ" : "Giả mạo";
+  switch (verdict) {
+    case "PASS":
+      return "Hợp lệ";
+    case "FAKE":
+      return "Giả mạo";
+    case "INCONCLUSIVE":
+      return "Chưa kết luận";
+    case "UNVERIFIED":
+      return "Không xác thực được";
+  }
 }
 
 export function getAuditStatusLabel(status: AuditStatus): string {
@@ -58,10 +96,12 @@ export function getAuditStatusLabel(status: AuditStatus): string {
       return "Hợp lệ";
     case "fake":
       return "Giả mạo";
+    case "inconclusive":
+      return "Chưa kết luận";
     case "protected":
       return "Đã bảo vệ";
     case "failed":
-      return "Thất bại";
+      return "Không xác thực được";
   }
 }
 

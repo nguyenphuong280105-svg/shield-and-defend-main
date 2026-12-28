@@ -14,3 +14,4 @@ webapp/.next/
 webapp/out/
 webapp/coverage/
 webapp/.env*.local
+webapp/.data/

@@ -49,7 +49,3 @@ export function formatRelativeTime(input: string | Date, now = new Date()): stri
 export function formatSpacedCode(code: string): string {
   return code.split("").join(" ");
 }
-
-export function estimateBpm(rppgScore: number): number {
-  return Math.round(66 + rppgScore * 14);
-}
