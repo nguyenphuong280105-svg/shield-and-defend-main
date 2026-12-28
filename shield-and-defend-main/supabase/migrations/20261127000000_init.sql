@@ -145,7 +145,7 @@ create policy "verification_sessions_insert_own"
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values
   ('shield-images', 'shield-images', false, 20971520, array['image/jpeg', 'image/png', 'image/webp']),
-  ('ekyc-videos', 'ekyc-videos', false, 52428800, array['video/mp4'])
+  ('ekyc-videos', 'ekyc-videos', false, 52428800, array['video/mp4', 'video/webm'])
 on conflict (id) do nothing;
 
 -- Objects must live under `<auth.uid()>/...`
