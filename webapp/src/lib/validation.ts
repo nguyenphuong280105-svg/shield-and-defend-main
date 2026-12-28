@@ -125,6 +125,33 @@ export const ALLOWED_VIDEO_MIME = new Set([
   "video/x-matroska",
 ]);
 
+export function detectVideoSignature(
+  bytes: Uint8Array
+): "video/webm" | "video/mp4" | null {
+  if (bytes.length < 8) {
+    return null;
+  }
+  // WebM / Matroska EBML header: 1A 45 DF A3
+  if (
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  ) {
+    return "video/webm";
+  }
+  // MP4 / QuickTime ISO BMFF box: ....ftyp
+  if (
+    bytes[4] === 0x66 &&
+    bytes[5] === 0x74 &&
+    bytes[6] === 0x79 &&
+    bytes[7] === 0x70
+  ) {
+    return "video/mp4";
+  }
+  return null;
+}
+
 export function detectVirtualCameraLabel(label: string): boolean {
   const lower = label.toLowerCase();
   const virtualKeywords = [

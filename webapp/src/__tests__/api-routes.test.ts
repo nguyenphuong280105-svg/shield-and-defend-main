@@ -130,6 +130,26 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     expect(simJson.isSimulated).toBe(true);
     expect(simJson.measuredBpm).toBeNull();
 
+    // Fake video magic bytes rejected with 415
+    const badVideoForm = new FormData();
+    badVideoForm.append("challenge_code", "8492");
+    badVideoForm.append("device_info", "Chrome");
+    badVideoForm.append("consent_given", "true");
+    badVideoForm.append("mockMode", "false");
+    badVideoForm.append(
+      "video",
+      new File([new TextEncoder().encode("not a real mp4")], "fake.mp4", {
+        type: "video/mp4",
+      })
+    );
+    const badVideoRes = await defendPost(
+      new NextRequest("http://localhost/api/defend/verify", {
+        method: "POST",
+        body: badVideoForm,
+      })
+    );
+    expect(badVideoRes.status).toBe(415);
+
     // Real mode without backend returns 503 UNVERIFIED
     const realForm = new FormData();
     realForm.append("challenge_code", "8492");
@@ -138,9 +158,13 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     realForm.append("mockMode", "false");
     realForm.append(
       "video",
-      new File([new Uint8Array([1, 2, 3, 4])], "ekyc.webm", {
-        type: "video/webm",
-      })
+      new File(
+        [new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81])],
+        "ekyc.webm",
+        {
+          type: "video/webm",
+        }
+      )
     );
     const realReq = new NextRequest("http://localhost/api/defend/verify", {
       method: "POST",

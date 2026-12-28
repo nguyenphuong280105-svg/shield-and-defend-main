@@ -6,6 +6,7 @@ import type { VerificationResult } from "@/lib/types";
 import {
   ALLOWED_VIDEO_MIME,
   defendMetaSchema,
+  detectVideoSignature,
   MAX_VIDEO_BYTES,
   validateBackendUrl,
 } from "@/lib/validation";
@@ -45,6 +46,15 @@ export async function POST(request: NextRequest) {
     if (baseMime && !ALLOWED_VIDEO_MIME.has(baseMime)) {
       return NextResponse.json(
         { error: "Định dạng video không được hỗ trợ (chỉ nhận WebM/MP4)." },
+        { status: 415 }
+      );
+    }
+    const videoHead = new Uint8Array(
+      await videoEntry.slice(0, 16).arrayBuffer()
+    );
+    if (!detectVideoSignature(videoHead)) {
+      return NextResponse.json(
+        { error: "Tệp video không hợp lệ (sai chữ ký nhị phân WebM/MP4)." },
         { status: 415 }
       );
     }
