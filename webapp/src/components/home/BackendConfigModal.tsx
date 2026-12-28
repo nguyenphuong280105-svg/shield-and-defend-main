@@ -101,7 +101,7 @@ export function BackendConfigModal({
           </button>
         </div>
 
-        <form onSubmit={handleSave} className="mt-5 space-y-4">
+        <form onSubmit={handleSave} noValidate className="mt-5 space-y-4">
           <div>
             <label
               htmlFor="fastapi-base-url"
@@ -116,7 +116,9 @@ export function BackendConfigModal({
               />
               <input
                 id="fastapi-base-url"
-                type="url"
+                type="text"
+                inputMode="url"
+                autoComplete="url"
                 value={baseUrl}
                 disabled={mockMode || saving}
                 onChange={(e) => {

@@ -71,4 +71,23 @@ describe("Defend & Shield Web UI", () => {
     fireEvent.keyDown(slider, { key: "ArrowLeft" });
     expect(slider).toHaveAttribute("aria-valuenow", "50");
   });
+
+  it("validates invalid FastAPI URL inside BackendConfigModal", async () => {
+    render(<Page />);
+    expect(await screen.findByText("Hệ thống đang bảo vệ")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Cấu hình máy chủ API" })
+    );
+    expect(screen.getByText("Cấu hình máy chủ FastAPI")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("switch"));
+    const input = screen.getByLabelText("Base URL");
+    fireEvent.change(input, { target: { value: "invalid-url" } });
+    fireEvent.click(screen.getByRole("button", { name: "Lưu cấu hình" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /URL không hợp lệ/i
+    );
+  });
 });
