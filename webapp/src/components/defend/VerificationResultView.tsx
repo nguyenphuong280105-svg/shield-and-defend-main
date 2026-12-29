@@ -401,14 +401,14 @@ function VerificationBody({
             {[
               ["quality", "Chất lượng đầu vào"],
               ["anti_spoof", "Chống ảnh in & màn hình"],
-              ["deepfake", "Phát hiện ghép mặt AI"],
+              ["deepfake", "Phát hiện ảnh tổng hợp AI (tùy chọn)"],
               ["challenge", "Thử thách ngẫu nhiên"],
               ["identity", "Đồng nhất danh tính"],
               ["rppg", "Nhịp sống (tín hiệu phụ)"],
               ["lip_sync", "Khẩu hình & giọng đọc (tín hiệu phụ)"],
             ].map(([key, title]) => {
               const info = result.layers?.[key];
-              if (!info) return null;
+              if (!info || info.status === "disabled") return null;
               const badgeLabel =
                 info.status === "pass"
                   ? "Đạt"

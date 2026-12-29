@@ -90,6 +90,7 @@ async def verify_ekyc(
     is_virtual_cam_hint: bool = Form(False),
     duration_sec: float | None = Form(None),
     save_video_consent: bool = Form(False),
+    dev_label: str | None = Form(None),
     video: UploadFile = File(...),
 ):
     if not challenge_code.isdigit() or not (4 <= len(challenge_code) <= 6):
@@ -121,6 +122,7 @@ async def verify_ekyc(
         is_virtual_cam_hint=is_virtual_cam_hint,
         duration_hint_sec=duration_sec,
         save_video_consent=save_video_consent,
+        dev_label=dev_label,
     )
 
     return {

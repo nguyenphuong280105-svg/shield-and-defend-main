@@ -44,7 +44,10 @@ describe("Defend & Shield Web UI", () => {
   it("renders Landing page with benefits, demo links, and FAQ", async () => {
     render(<LandingHomePage />);
     expect(
-      screen.getByText(/Bảo vệ ảnh chân dung & xác thực danh tính trước Deepfake/i)
+      screen.getByRole("heading", {
+        level: 1,
+        name: /Bảo vệ ảnh chân dung & xác thực thực thể sống eKYC/i,
+      })
     ).toBeInTheDocument();
     expect(screen.getByText("Lợi ích cốt lõi")).toBeInTheDocument();
     expect(screen.getByText("Câu hỏi thường gặp")).toBeInTheDocument();

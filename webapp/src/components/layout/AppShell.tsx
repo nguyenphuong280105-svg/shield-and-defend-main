@@ -102,7 +102,7 @@ export function AppShell({
                 Defend &amp; Shield
               </span>
               <span className="block truncate text-[11px] text-[var(--text-secondary)]">
-                Chống Deepfake · FGSM
+                eKYC Liveness · FGSM/PGD
               </span>
             </span>
           </button>

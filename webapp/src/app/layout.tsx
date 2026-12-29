@@ -14,9 +14,9 @@ const beVietnamPro = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "Defend & Shield · Chống Deepfake & Bảo vệ ảnh FGSM",
+  title: "Defend & Shield · Xác thực thực thể sống eKYC & Bảo vệ ảnh FGSM",
   description:
-    "Nền tảng bảo vệ dữ liệu hình ảnh người dùng bằng nhiễu đối nghịch FGSM và xác thực eKYC chống giả mạo Deepfake theo thời gian thực.",
+    "Nền tảng bảo vệ dữ liệu hình ảnh người dùng bằng nhiễu đối nghịch FGSM/PGD và xác thực thực thể sống eKYC (chất lượng hình ảnh, chống ảnh in/màn hình, thử thách ngẫu nhiên, đồng nhất danh tính, rPPG).",
 };
 
 export const viewport: Viewport = {

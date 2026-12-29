@@ -18,4 +18,5 @@ webapp/.data/
 
 # Large model weights downloaded locally
 backend/models/*.onnx
+backend/.dev_logs/
 backend/**/__pycache__/

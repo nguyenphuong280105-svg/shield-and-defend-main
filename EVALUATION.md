@@ -73,14 +73,26 @@
   - Ảnh in phẳng (`printed_photo`): APCER `0.0%`
   - Video ghép mặt giả lập (`face_swap`): APCER `0.0%`
   - Thời gian xử lý rPPG trung bình: `114.3 ms` / mẫu.
-### 3.2. So sánh eKYC trước và sau khi nâng cấp 6 lớp (`backend/scripts/eval_ekyc_v2.py`)
+> **CẢNH BÁO DỮ LIỆU**: Bộ 90 mẫu (Dev 90 + Test 90) trong mục 3.1 là **dữ liệu tổng hợp (synthetic)** được sinh bằng sóng sin và nhiễu ngẫu nhiên, **KHÔNG đại diện cho hiệu năng thực tế** trên video người thật, ảnh in vật lý, video phát lại qua màn hình hay video ghép mặt.
 
-**Hệ thống trước nâng cấp (Baseline — chỉ rPPG + MAR/audio)**:
-- Tập Dev chọn ngưỡng: `0.53`.
-- Tập Test tổng hợp (90 mẫu: `10s`, `20s`, `30s`): `BPCER = 0.0%`, `APCER = 0.0%` (`screen_replay`, `printed_photo`, `face_swap`), thời gian xử lý rPPG TB `188.33 ms`.
-- Hạn chế trước nâng cấp: chưa có kiểm tra độ nét (Laplacian), chưa có chống ảnh in/màn hình đa khung hình, chưa có thử thách quay trái/phải + chớp mắt, chưa kiểm tra đồng nhất danh tính xuyên suốt video, và câu lý do từng lộ thông số kỹ thuật (`SNR`, `< -4.5 dB`).
+- **Hệ thống trước nâng cấp (Baseline — chỉ rPPG + MAR/audio)**:
+  - Tập Dev tổng hợp (90 mẫu) chọn ngưỡng: `0.53`.
+  - Tập Test tổng hợp (90 mẫu: `10s`, `20s`, `30s`): `BPCER = 0.0%`, `APCER = 0.0%` (`screen_replay`, `printed_photo`, `face_swap`), thời gian xử lý rPPG TB `188.33 ms`. *(Chỉ phản ánh khả năng tách sóng sin nhân tạo, không phải hiệu năng thực tế.)*
+  - Hạn chế trước nâng cấp: chưa có kiểm tra độ nét (Laplacian), chưa có chống ảnh in/màn hình đa khung hình, chưa có thử thách quay trái/phải + chớp mắt, chưa kiểm tra đồng nhất danh tính xuyên suốt video, và câu lý do từng lộ thông số kỹ thuật (`SNR`, `< -4.5 dB`).
 
-**Hệ thống sau nâng cấp 6 lớp (đo thực tế trên CPU với ảnh dẫn xuất từ `portrait_test.png`)**:
+### 3.2. Kiểm chứng MiniFASNetV2 ONNX so với mã gốc (`minivision-ai/Silent-Face-Anti-Spoofing`)
+- **Đối chiếu tiền xử lý với mã gốc (`src/data_io/transform.py`, `src/anti_spoof_predict.py`, `test.py`)**:
+  - Kênh màu: **BGR** (từ OpenCV `cv2`).
+  - Phạm vi pixel: **float32 `[0, 255]`** (KHÔNG chia `255.0` — `ToTensor` gốc của Minivision cố tình bỏ bước chia 255).
+  - Thứ tự lớp đầu ra (logits thô, cần `softmax`): `0 = print/spoof`, **`1 = live/real`**, `2 = replay/spoof`.
+  - Tỷ lệ cắt vùng mặt: `2.7×` quanh hộp mặt (`2.7_80x80_MiniFASNetV2`).
+- **Kết quả kiểm chứng đối chiếu (trên ảnh tĩnh `portrait_test.png` và biến thể 2D)**:
+  - `BGR [0, 255]`, crop `2.7×` (khớp mã gốc): `clean -> live=1.0000`, `printed (biến thể 2D) -> live=0.9892`, `replay (biến thể 2D) -> live=0.9958`, `blank (ảnh trắng) -> live=0.2061 (replay=0.7640)`, `dark (ảnh tối) -> live=0.0696 (replay=0.9264)`.
+  - `BGR [0, 1]` (chia `255.0` sai): **hỏng hoàn toàn**, mọi ảnh kể cả `clean` đều rơi về class `2` (`~0.994`).
+  - `BGR [0, 255]`, crop sát mặt (`tight crop`): `printed` giảm còn `live=0.1040` (`print=0.8880`), xác nhận chỉ số `0` là `print`.
+  - **Kết quả xấu cần báo cáo thẳng**: Trên biến thể 2D giả lập với crop `2.7×`, `MiniFASNetV2` vẫn cho `live=0.9892–0.9998`, chứng tỏ mô hình chưa đủ để tách biến thể mờ/sọc đơn giản nếu thiếu quang học giấy/màn hình thật. Cần thu thập mẫu thật bằng cờ phát triển `EKYC_DEV_LOG=true` + script `backend/scripts/summarize_dev_logs.py`.
+
+### 3.3. So sánh eKYC 6 lớp (`backend/scripts/eval_ekyc_v2.py`)
 
 | Lớp | Thành phần | Trạng thái | Kết quả đo thực tế (CPU) | Thời gian xử lý TB | Ghi chú trung thực |
 |---|---|---|---|---:|---|

@@ -54,7 +54,7 @@ export function LandingPage() {
                 Defend &amp; Shield
               </span>
               <span className="hidden sm:block text-[11.5px] text-[var(--text-secondary)]">
-                Bảo vệ ảnh &amp; eKYC chống Deepfake
+                Bảo vệ ảnh &amp; xác thực thực thể sống eKYC
               </span>
             </div>
           </Link>
@@ -111,7 +111,7 @@ export function LandingPage() {
           <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
             <div className="lg:col-span-7 space-y-5">
               <h1 className="text-3xl font-extrabold tracking-tight sm:text-4xl lg:text-[42px] lg:leading-[1.18]">
-                Bảo vệ ảnh chân dung &amp; xác thực danh tính trước Deepfake
+                Bảo vệ ảnh chân dung &amp; xác thực thực thể sống eKYC
               </h1>
               <p className="max-w-2xl text-[15.5px] leading-relaxed text-[var(--text-secondary)]">
                 Kết hợp hai lớp phòng thủ minh bạch: chèn nhiễu đối nghịch{" "}
@@ -365,7 +365,7 @@ export function LandingPage() {
       </main>
 
       <footer className="border-t border-[var(--border-subtle)] py-6 text-center text-[12.5px] text-[var(--text-muted)]">
-        Defend &amp; Shield · Dự án NCKH phòng chống Deepfake &amp; bảo vệ ảnh chân dung.
+        Defend &amp; Shield · Bảo vệ ảnh chân dung &amp; xác thực thực thể sống eKYC (lớp phát hiện deepfake AI hiện đang tắt mặc định).
       </footer>
     </div>
   );

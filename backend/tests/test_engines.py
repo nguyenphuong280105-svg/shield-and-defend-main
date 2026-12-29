@@ -3,6 +3,7 @@ import base64
 import io
 from pathlib import Path
 
+import cv2
 import httpx
 import numpy as np
 from PIL import Image
@@ -13,6 +14,7 @@ from app.defend_engine import (
     check_head_and_blink_challenges,
     compute_rppg_pos_and_chrom,
     compute_sharpness_laplacian,
+    run_minifasnet_scores,
 )
 from app.main import app
 
@@ -141,6 +143,57 @@ def test_ekyc_quality_and_challenge_helpers():
     )
     assert ok_valid is True
     assert msgs_valid == []
+
+
+def test_minifasnet_class_order_and_preprocessing():
+    img = cv2.imread(str(FIXTURE_PORTRAIT))
+    h, w, _ = img.shape
+    box = (int(w * 0.22), int(h * 0.16), int(w * 0.78), int(h * 0.72))
+
+    # Probabilities must sum to 1 (softmax over raw logits)
+    clean = run_minifasnet_scores([(img, box)])
+    assert abs((clean["print_mean"] + clean["live_mean"] + clean["replay_mean"]) - 1.0) < 1e-4
+    # Index 1 is live for a clear portrait under BGR [0, 255] scale=2.7
+    assert clean["live_mean"] > 0.9
+
+    # Dark blank frame must NOT be classified as live
+    dark = np.full_like(img, 20)
+    dark_scores = run_minifasnet_scores([(dark, box)])
+    assert dark_scores["live_mean"] < 0.3
+    assert dark_scores["replay_mean"] > 0.5
+
+
+def test_head_turn_direction_is_strictly_enforced():
+    # Moving ONLY in negative direction (user turning RIGHT) must FAIL turn_left
+    yaw_right_only = [0.0] * 10 + [-0.18, -0.22, -0.20, -0.14] + [0.0] * 11
+    ear_blink = [0.30] * 12 + [0.12, 0.10] + [0.30] * 11
+    ok_lr, msgs_lr = check_head_and_blink_challenges(
+        yaw_trace=yaw_right_only,
+        ear_trace=ear_blink,
+        required_actions=["turn_left", "blink"],
+    )
+    assert ok_lr is False
+    assert any("trái" in m for m in msgs_lr)
+
+    # Moving ONLY in positive direction (user turning LEFT) must FAIL turn_right
+    yaw_left_only = [0.0] * 10 + [0.18, 0.22, 0.20, 0.14] + [0.0] * 11
+    ok_rl, msgs_rl = check_head_and_blink_challenges(
+        yaw_trace=yaw_left_only,
+        ear_trace=ear_blink,
+        required_actions=["turn_right", "blink"],
+    )
+    assert ok_rl is False
+    assert any("phải" in m for m in msgs_rl)
+
+    # Missing blink must FAIL even when turn direction is right
+    ear_no_blink = [0.30] * 25
+    ok_nb, msgs_nb = check_head_and_blink_challenges(
+        yaw_trace=yaw_left_only,
+        ear_trace=ear_no_blink,
+        required_actions=["turn_left", "blink"],
+    )
+    assert ok_nb is False
+    assert any("chớp mắt" in m for m in msgs_nb)
 
 
 def test_ekyc_response_hides_numeric_thresholds():

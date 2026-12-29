@@ -27,9 +27,12 @@ _MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 _MINIFASNET_PATH = _MODELS_DIR / "minifasnet_v2.onnx"
 _DEEPFAKE_VIT_PATH = _MODELS_DIR / "community_forensics_vit_q.onnx"
 
-# Layer 3 deepfake ViT is disabled by default on CPU (see EVALUATION.md: high CPU latency
-# and uncalibrated on real consented face-swap videos; enable with ENABLE_DEEPFAKE_DETECTOR=true)
+# Toggle Layer 3 deepfake ViT (off by default on CPU; see EVALUATION.md)
 ENABLE_DEEPFAKE_DETECTOR = os.getenv("ENABLE_DEEPFAKE_DETECTOR", "false").lower() == "true"
+
+# Dev-only raw score logger (off by default; set EKYC_DEV_LOG=true when collecting real trials)
+EKYC_DEV_LOG = os.getenv("EKYC_DEV_LOG", "false").lower() == "true"
+_DEV_LOG_PATH = Path(__file__).resolve().parents[1] / ".dev_logs" / "ekyc_scores.jsonl"
 
 # Calibrated on separate Dev set (see EVALUATION.md)
 _TH_LUMA_MIN = 40.0
@@ -359,14 +362,15 @@ def check_head_and_blink_challenges(
 
     yaw_arr = np.asarray(yaw_trace, dtype=np.float64)
     yaw_center = float(np.median(yaw_arr))
-    if "turn_left" in required_actions:
-        # In unmirrored camera frame, turning user's head left shifts nose toward +x or -x depending on camera;
-        # require clear excursion toward left sign (positive delta from median in standard MediaPipe webcam view)
-        if float(np.max(yaw_arr) - yaw_center) < _TH_YAW_DELTA and float(yaw_center - np.min(yaw_arr)) < _TH_YAW_DELTA:
-            missing.append("Chưa nhận thấy động tác quay đầu sang trái.")
-    if "turn_right" in required_actions:
-        if float(yaw_center - np.min(yaw_arr)) < _TH_YAW_DELTA and float(np.max(yaw_arr) - yaw_center) < _TH_YAW_DELTA:
-            missing.append("Chưa nhận thấy động tác quay đầu sang phải.")
+    pos_delta = float(np.max(yaw_arr) - yaw_center)
+    neg_delta = float(yaw_center - np.min(yaw_arr))
+    # Unmirrored camera frame (person facing camera):
+    # turning person's LEFT moves nose toward image +x (pos_delta);
+    # turning person's RIGHT moves nose toward image -x (neg_delta).
+    if "turn_left" in required_actions and pos_delta < _TH_YAW_DELTA:
+        missing.append("Chưa nhận thấy động tác quay đầu sang trái.")
+    if "turn_right" in required_actions and neg_delta < _TH_YAW_DELTA:
+        missing.append("Chưa nhận thấy động tác quay đầu sang phải.")
 
     if "blink" in required_actions:
         ear_arr = np.asarray(ear_trace, dtype=np.float64)
@@ -623,6 +627,19 @@ def _pack_layers(layer_map: dict[str, LayerResult]) -> dict[str, dict[str, str]]
     return {k: {"status": v.status, "label": v.label} for k, v in layer_map.items()}
 
 
+def _write_dev_score_log(record: dict) -> None:
+    if not EKYC_DEV_LOG:
+        return
+    try:
+        import json
+
+        _DEV_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with _DEV_LOG_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 class DefendEngine:
     """Enhanced 6-layer eKYC verification engine (no numeric thresholds exposed to users)."""
 
@@ -635,6 +652,7 @@ class DefendEngine:
         is_virtual_cam_hint: bool = False,
         duration_hint_sec: float | None = None,
         save_video_consent: bool = False,
+        dev_label: str | None = None,
     ) -> DefendOutput:
         t0 = time.perf_counter()
         digest = hashlib.sha256(video_bytes).hexdigest()
@@ -893,8 +911,10 @@ class DefendEngine:
             # ---------------------------------------------------------------
             # Layer 2: Print & Screen Replay Anti-Spoofing (MiniFASNetV2 ONNX)
             # ---------------------------------------------------------------
+            fas_scores: dict[str, float] | None = None
             try:
                 fas = run_minifasnet_scores(_pick_samples(8))
+                fas_scores = fas
                 if fas["live_mean"] < _TH_ANTISPOOF_LIVE_HARD_FAIL:
                     layer_results["anti_spoof"] = LayerResult("fail", "Phát hiện dấu hiệu ảnh in hoặc phát lại qua màn hình.")
                 elif fas["live_mean"] < _TH_ANTISPOOF_LIVE_MIN:
@@ -907,9 +927,11 @@ class DefendEngine:
             # ---------------------------------------------------------------
             # Layer 3: Deepfake Detection (CommunityForensics ViT ONNX, MIT)
             # ---------------------------------------------------------------
+            df_fake_prob: float | None = None
             if ENABLE_DEEPFAKE_DETECTOR:
                 try:
                     fake_prob = run_deepfake_vit_scores(_pick_samples(3))
+                    df_fake_prob = fake_prob
                     if fake_prob >= _TH_DEEPFAKE_FAKE_FAIL:
                         layer_results["deepfake"] = LayerResult("fail", "Phát hiện dấu hiệu khuôn mặt tổng hợp / ghép mặt.")
                     elif fake_prob >= _TH_DEEPFAKE_FAKE_WARN:
@@ -938,8 +960,10 @@ class DefendEngine:
             # ---------------------------------------------------------------
             # Layer 5: Identity Consistency across video (FaceNet embeddings)
             # ---------------------------------------------------------------
+            identity_min_sim: float | None = None
             try:
                 min_sim = compute_identity_consistency(_pick_samples(4))
+                identity_min_sim = min_sim
                 if min_sim < _TH_IDENTITY_COS_MIN:
                     layer_results["identity"] = LayerResult("fail", "Phát hiện khuôn mặt thay đổi trong quá trình quay.")
                 else:
@@ -1013,6 +1037,60 @@ class DefendEngine:
                 verdict = "INCONCLUSIVE"
                 reason = "Cần kiểm tra lại: chưa đủ bằng chứng để xác nhận."
 
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            _write_dev_score_log(
+                {
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "dev_label": dev_label or "unlabeled",
+                    "duration_sec": round(duration_sec, 2),
+                    "processing_ms": elapsed_ms,
+                    "verdict": verdict,
+                    "required_actions": actions,
+                    "quality": {
+                        "avg_luma": round(avg_luma, 2),
+                        "avg_sharpness": round(avg_sharp, 2),
+                        "multi_face_frames": multi_face_frames,
+                        "total_frames": total_frames,
+                    },
+                    "minifasnet": (
+                        {k: round(v, 4) for k, v in fas_scores.items()}
+                        if fas_scores
+                        else None
+                    ),
+                    "deepfake_fake_prob": round(df_fake_prob, 4)
+                    if df_fake_prob is not None
+                    else None,
+                    "identity_min_cos": round(identity_min_sim, 4)
+                    if identity_min_sim is not None
+                    else None,
+                    "rppg": {
+                        "method": method,
+                        "bpm": bpm,
+                        "snr_db": snr_db,
+                        "score": rppg_score,
+                    },
+                    "lip_sync": {
+                        "av_sync_score": av_score,
+                        "spoken_digits_match": spoken_match,
+                    },
+                    "challenge_geometry": {
+                        "yaw_pos_delta": round(float(np.max(yaw_list) - np.median(yaw_list)), 4)
+                        if yaw_list
+                        else None,
+                        "yaw_neg_delta": round(float(np.median(yaw_list) - np.min(yaw_list)), 4)
+                        if yaw_list
+                        else None,
+                        "ear_ratio_p03_p80": round(
+                            float(np.percentile(ear_list, 3) / (np.percentile(ear_list, 80) + 1e-6)),
+                            4,
+                        )
+                        if ear_list
+                        else None,
+                    },
+                    "layer_statuses": {k: v.status for k, v in layer_results.items()},
+                }
+            )
+
             return DefendOutput(
                 verdict=verdict,
                 rppg_score=rppg_score,
@@ -1024,7 +1102,7 @@ class DefendEngine:
                 recognized_transcript=transcript,
                 is_virtual_cam=False,
                 duration_sec=round(duration_sec, 1),
-                processing_ms=int((time.perf_counter() - t0) * 1000),
+                processing_ms=elapsed_ms,
                 hash_id=f"0x{digest}",
                 reason=reason,
                 video_retained=bool(save_video_consent),
