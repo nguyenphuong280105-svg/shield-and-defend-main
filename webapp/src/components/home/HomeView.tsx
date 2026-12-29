@@ -78,8 +78,9 @@ export function HomeView({
               Hệ thống đang bảo vệ
             </h1>
             <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
-              Hai lớp phòng thủ đang hoạt động: FGSM chống nhận diện AI và eKYC
-              chống giả mạo khuôn mặt.
+              Hai lớp phòng thủ: nhiễu FGSM/PGD (giảm khả năng bị nhận diện bởi
+              các mô hình cùng họ kiến trúc đã thử nghiệm) và eKYC xác thực thực
+              thể sống.
             </p>
 
             <div className="my-4 h-px w-full bg-[#E6DDCD]" />

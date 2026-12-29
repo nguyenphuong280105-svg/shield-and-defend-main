@@ -317,7 +317,7 @@ export function ShieldView() {
     epsilon <= 0.02
       ? "Ẩn tốt"
       : epsilon >= 0.045
-      ? "Chống AI mạnh"
+      ? "Nhiễu mạnh (cùng họ)"
       : "Cân bằng";
 
   return (

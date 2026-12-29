@@ -19,8 +19,8 @@ import { MeMenu } from "@/components/auth/MeMenu";
 
 const FAQS = [
   {
-    q: "Shield (FGSM / PGD) có chống được 100% AI nhận diện khuôn mặt không?",
-    a: "Không. Nhiễu đối nghịch giúp làm giảm độ tương đồng embedding trên mô hình đại diện và kiểm chứng chéo, nhưng hiệu quả phụ thuộc vào mức ε, chất lượng ảnh và có thể giảm khi ảnh bị nén JPEG mạnh hoặc cắt xén. Hệ thống hiển thị trực tiếp PSNR, SSIM và tỷ lệ đánh lừa đo được, không thổi phồng.",
+    q: "Shield (FGSM / PGD) có chống được AI nhận diện khuôn mặt nói chung không?",
+    a: "Không. Nhiễu đối nghịch tạo từ một kiến trúc (InceptionResnetV1 / VGGFace2) chỉ hiệu quả cao khi mô hình bị tấn công có kiến trúc giống hoặc họ hàng gần (ví dụ CASIA-WebFace cùng họ InceptionResnetV1: cos=0.2009 ở PGD ε=0.03). Khi đo trên các kiến trúc khác hẳn như SFace (cos=0.9599–0.9856) và AuraFace-v1 (cos=0.9141–0.9662), hiệu quả gần như bằng 0. Do đó Shield chỉ giảm khả năng bị nhận diện bởi các mô hình cùng họ kiến trúc đã thử nghiệm.",
   },
   {
     q: "Defend eKYC hoạt động thế nào và cần ghi hình bao lâu?",
@@ -116,7 +116,9 @@ export function LandingPage() {
               <p className="max-w-2xl text-[15.5px] leading-relaxed text-[var(--text-secondary)]">
                 Kết hợp hai lớp phòng thủ minh bạch: chèn nhiễu đối nghịch{" "}
                 <strong className="text-[var(--text-primary)]">FGSM / PGD</strong>{" "}
-                để giảm khả năng AI nhận diện trái phép, và xác thực{" "}
+                để giảm khả năng bị nhận diện bởi các mô hình cùng họ kiến trúc
+                đã thử nghiệm (không chống được AI nói chung; trên kiến trúc khác
+                hẳn như SFace/AuraFace, hiệu quả gần như bằng 0), và xác thực{" "}
                 <strong className="text-[var(--text-primary)]">
                   eKYC rPPG (POS/CHROM) + đồng bộ khẩu hình
                 </strong>{" "}
@@ -152,10 +154,21 @@ export function LandingPage() {
                       PGD-10 (ε=0.03)
                     </th>
                     <td className="font-mono-code px-3.5 py-2.5 font-bold text-[var(--text-primary)]">
-                      67.05%
+                      cos 0.20
                     </td>
                     <td className="px-3.5 py-2.5 text-[12px] text-[var(--text-muted)]">
-                      Đánh lừa chéo CASIA
+                      Cùng họ kiến trúc (CASIA)
+                    </td>
+                  </tr>
+                  <tr className="border-b border-[var(--border-subtle)]">
+                    <th className="border-r border-[var(--border-subtle)] px-3.5 py-2.5 font-semibold text-[var(--text-secondary)]">
+                      Khác kiến trúc
+                    </th>
+                    <td className="font-mono-code px-3.5 py-2.5 font-bold text-[var(--text-primary)]">
+                      cos 0.92–0.96
+                    </td>
+                    <td className="px-3.5 py-2.5 text-[12px] text-[var(--text-muted)]">
+                      SFace (0.96) · AuraFace (0.92)
                     </td>
                   </tr>
                   <tr className="border-b border-[var(--border-subtle)]">
@@ -287,10 +300,11 @@ export function LandingPage() {
                   <h3 className="mt-1 text-xl font-bold">
                     Xử lý ảnh FGSM / PGD hàng loạt
                   </h3>
-                  <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                <p className="mt-2 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
                     Tải lên nhiều ảnh cùng lúc, điều chỉnh ε từ 0.01 đến 0.05,
                     kéo thanh trượt phóng to và bật bản đồ nhiễu để quan sát
-                    vùng biến đổi.
+                    vùng biến đổi. Phạm vi: giảm khả năng bị nhận diện bởi các
+                    mô hình cùng họ kiến trúc đã thử nghiệm.
                   </p>
                 </div>
                 <div className="mt-5">

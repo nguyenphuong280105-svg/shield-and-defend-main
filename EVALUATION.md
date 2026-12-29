@@ -198,3 +198,28 @@
 - **Cần kiểm tra lại trước khi bán**: trọng số tiền huấn luyện `MiniFASNetV2 ONNX`, cấu hình build `FFmpeg`.
 - **Có thể dùng thương mại (theo giấy phép mã nguồn mở)**: `facenet-pytorch` (code MIT), `MediaPipe` (`Apache 2.0`), `faster-whisper` + `Whisper tiny` (`MIT`), `CommunityForensics-ViT-ONNX` (`MIT`, hiện tắt mặc định do chậm trên CPU).
 
+---
+
+## 7. Kiểm chứng chéo Shield trên kiến trúc khác hẳn (`SFace` & `AuraFace-v1`, 29/12/2026)
+
+> **Kết luận quan trọng về phạm vi Shield**: Nhiễu đối nghịch tạo từ một kiến trúc (`InceptionResnetV1 / VGGFace2`) **chỉ hiệu quả cao khi mô hình bị tấn công có kiến trúc giống hoặc họ hàng gần** (`InceptionResnetV1 / CASIA-WebFace`). Khi đo trên **kiến trúc khác hẳn** (`SFace` — MobileFaceNet, `AuraFace-v1` — ArcFace R100), **hiệu quả gần như bằng 0 (`cos = 0.9141–0.9856`)**. Do đó, Shield **không** có khả năng "chống nhận diện AI" nói chung; phạm vi chính xác là **"giảm khả năng bị nhận diện bởi các mô hình cùng họ kiến trúc đã thử nghiệm"**.
+
+- **Script đo**: `backend/scripts/bench_commercial_fr.py` (chưa thay vào mã chính).
+- **Dữ liệu đo**:
+  - Ảnh A: `backend/tests/fixtures/portrait_test.png` (chân dung hư cấu nữ, `864×1152`).
+  - Ảnh B: `adult_man_studio_portrait_1798553920356.jpg` (chân dung hư cấu nam, dùng so sánh khác người).
+  - *Lưu ý*: chưa áp dụng căn chỉnh 5 điểm mốc kiểu ArcFace `112×112` cho SFace/AuraFace-v1.
+
+| Mô hình | Giấy phép | Số chiều | Tốc độ (CPU) | Cùng người (JPEG Q=45) | Cùng người (Sáng +18%) | Khác người (A vs B) | Shield PGD `ε=0.02` | Shield PGD `ε=0.03` | Shield `ε=0.03` + JPEG85 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `InceptionResnetV1 (vggface2)` *(white-box)* | Phi thương mại | `512` | `196.5 ms` | `0.9951` | `0.9920` | `0.6214` | `-0.0129` | `-0.4420` | `-0.0410` |
+| `InceptionResnetV1 (casia)` *(cùng kiến trúc)* | Phi thương mại | `512` | `171.3 ms` | `0.9930` | `0.9849` | `0.5471` | `0.4745` | `0.2009` | `0.4005` |
+| **SFace** (`opencv_zoo ONNX`) | **Apache 2.0** | `128` | **`133.7 ms`** | `0.9828` | `0.9702` | `0.7418` | **`0.9856`** | **`0.9599`** | **`0.9613`** |
+| **AuraFace-v1** (`glintr100 ONNX`) | **Apache 2.0** | `512` | `930.5 ms` | `0.9843` | `0.9819` | `0.5588` | **`0.9662`** | **`0.9185`** | **`0.9141`** |
+
+- **Điểm cần lưu ý trung thực**:
+  - Trước đây, chỉ số "đánh lừa chéo `67.05%`" trên `CASIA-WebFace` dễ gây hiểu nhầm là hiệu quả với mọi AI nhận diện, trong khi thực tế cả hai đều là kiến trúc `InceptionResnetV1`.
+  - Khi kiểm chứng trên kiến trúc khác (`SFace`, `AuraFace-v1`), `PGD-10` ở `ε=0.02–0.03` hầu như không làm giảm độ giống khuôn mặt (`SFace: cos=0.9599–0.9856`, `AuraFace-v1: cos=0.9141–0.9662`).
+  - Các trọng số `InceptionResnetV1 (vggface2/casia)` chỉ dùng cho mục đích nghiên cứu phi thương mại.
+
+
