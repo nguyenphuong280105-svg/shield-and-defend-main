@@ -525,6 +525,8 @@ def _extract_wav_16k(video_path: str, wav_path: str) -> bool:
         "1",
         "-ar",
         "16000",
+        "-af",
+        "highpass=f=80,lowpass=f=4000,dynaudnorm=f=150:g=11:p=0.90",
         "-f",
         "wav",
         wav_path,
@@ -588,26 +590,104 @@ def _get_whisper_model():
         return _WHISPER_MODEL
 
 
-def _transcribe_digits(wav_path: str, challenge_code: str) -> tuple[bool | None, str | None]:
+def _transcribe_digits(wav_path: str, challenge_code: str) -> tuple[bool | None, str | None, dict[str, str]]:
+    """Transcribe spoken digits with faster-whisper.
+
+    Returns (matched, message, diag):
+    - matched=True: heard digits match challenge code (LCS check).
+    - matched=False: Whisper clearly heard WRONG digits (fail / mismatch).
+    - matched=None: No clear speech / digits extracted (inconclusive — never PASS, never false FAKE).
+    """
+    diag = {"raw_transcript": "", "heard_digits": "", "asr_status": "error"}
     try:
         model = _get_whisper_model()
         segments, _ = model.transcribe(
             wav_path,
             beam_size=1,
             vad_filter=True,
+            condition_on_previous_text=False,
+            vad_parameters={
+                "threshold": 0.30,
+                "min_speech_duration_ms": 120,
+                "min_silence_duration_ms": 250,
+            },
             initial_prompt="0 1 2 3 4 5 6 7 8 9 không một hai ba bốn năm sáu bảy tám chín",
         )
         raw_text = " ".join(seg.text.strip() for seg in segments).strip()
+        diag["raw_transcript"] = raw_text[:120]
         if not raw_text:
-            return False, "Không nghe thấy giọng đọc rõ ràng."
+            diag["asr_status"] = "empty_transcript"
+            return (
+                None,
+                "Không nghe rõ giọng đọc (có thể do tiếng ồn nền hoặc micro nhỏ). Vui lòng nói rõ hơn gần micro.",
+                diag,
+            )
         heard_digits = _extract_digits_from_text(raw_text)
+        diag["heard_digits"] = heard_digits[:32]
         if not heard_digits:
-            return False, "Không nhận diện được dãy số trong giọng đọc."
+            diag["asr_status"] = "no_digits_detected"
+            return (
+                None,
+                "Không nhận diện được chữ số rõ ràng trong giọng đọc. Vui lòng đọc chậm từng số.",
+                diag,
+            )
         lcs = _lcs_len(challenge_code, heard_digits)
         matched = lcs >= max(2, len(challenge_code) - 1)
-        return matched, "Khớp dãy số đọc." if matched else "Dãy số đọc chưa khớp."
+        diag["asr_status"] = "matched" if matched else "mismatch"
+        return matched, "Khớp dãy số đọc." if matched else "Dãy số đọc chưa khớp.", diag
     except Exception:
-        return None, None
+        diag["asr_status"] = "exception"
+        return None, None, diag
+
+
+def _compute_mar_audio_corr(
+    mar_trace: np.ndarray,
+    audio_env: np.ndarray,
+) -> float:
+    """Compute best lag-compensated correlation between mouth opening (MAR) and audio RMS envelope.
+
+    Focuses on active speech windows (when available) so long silent head-turn segments
+    do not dilute genuine lip-sync correlation.
+    """
+    if len(mar_trace) < 10 or len(audio_env) < 10:
+        return 0.0
+
+    # Active-window mask around segments with speech energy
+    env_p85 = float(np.percentile(audio_env, 85))
+    env_p20 = float(np.percentile(audio_env, 20))
+    act_thresh = max(0.010, env_p20 + 0.25 * (env_p85 - env_p20))
+    active = audio_env >= act_thresh
+    if int(np.sum(active)) >= 6:
+        # Dilate by +/- 3 frames to include lip opening slightly before sound onset
+        kernel = np.ones(7, dtype=np.int32)
+        active = np.convolve(active.astype(np.int32), kernel, mode="same") > 0
+    if int(np.sum(active)) >= 12:
+        m = mar_trace[active] - np.mean(mar_trace[active])
+        a = audio_env[active] - np.mean(audio_env[active])
+    else:
+        m = mar_trace - np.mean(mar_trace)
+        a = audio_env - np.mean(audio_env)
+
+    if np.std(m) < 1e-6 or np.std(a) < 1e-6:
+        return 0.0
+
+    best_c = -1.0
+    for lag in range(-4, 5):
+        if lag == 0:
+            mm, aa = m, a
+        elif lag > 0:
+            mm, aa = m[lag:], a[:-lag]
+        else:
+            mm, aa = m[:lag], a[-lag:]
+        if len(mm) < 10:
+            continue
+        c = float(
+            np.dot(mm, aa)
+            / (len(mm) * (np.std(mm) + 1e-8) * (np.std(aa) + 1e-8))
+        )
+        if c > best_c:
+            best_c = c
+    return max(0.0, best_c)
 
 
 def _analyze_av_sync(
@@ -617,13 +697,25 @@ def _analyze_av_sync(
     sr: int,
     wav_path: str,
     challenge_code: str,
-) -> tuple[float | None, bool | None, str | None]:
+) -> tuple[float | None, bool | None, str | None, dict[str, object]]:
+    diag: dict[str, object] = {
+        "audio_max_amp": 0.0,
+        "audio_rms": 0.0,
+        "mar_audio_corr": 0.0,
+        "raw_transcript": "",
+        "heard_digits": "",
+        "asr_status": "missing_audio",
+    }
     if audio_samples is None or len(audio_samples) < sr * 0.5:
-        return None, None, "Không tách được âm thanh từ video."
+        return None, None, "Không tách được âm thanh từ video.", diag
 
     max_amp = float(np.max(np.abs(audio_samples)))
+    rms_all = float(np.sqrt(np.mean(audio_samples ** 2)))
+    diag["audio_max_amp"] = round(max_amp, 4)
+    diag["audio_rms"] = round(rms_all, 4)
     if max_amp < 0.008:
-        return 0.0, False, "Âm thanh quá nhỏ hoặc micro chưa bật."
+        diag["asr_status"] = "mic_too_quiet"
+        return 0.0, None, "Âm thanh quá nhỏ hoặc micro chưa bật.", diag
 
     half_win = int(0.04 * sr)
     audio_env = np.zeros(len(frame_times), dtype=np.float64)
@@ -634,56 +726,27 @@ def _analyze_av_sync(
         if hi > lo:
             audio_env[i] = float(np.sqrt(np.mean(audio_samples[lo:hi] ** 2)))
 
-    m = mar_trace - np.mean(mar_trace)
-    a = audio_env - np.mean(audio_env)
-    if np.std(m) < 1e-6 or np.std(a) < 1e-6:
-        corr = 0.0
+    corr = _compute_mar_audio_corr(mar_trace, audio_env)
+    diag["mar_audio_corr"] = round(corr, 4)
+
+    asr_match, asr_msg, asr_diag = _transcribe_digits(wav_path, challenge_code)
+    diag.update(asr_diag)
+
+    if asr_match is True:
+        spoken_match: bool | None = True
+        transcript = asr_msg or "Khớp dãy số đọc."
+        av_score = float(np.clip(0.35 + corr * 0.65, 0.0, 1.0))
+    elif asr_match is False:
+        spoken_match = False
+        transcript = asr_msg or "Dãy số đọc chưa khớp."
+        av_score = float(np.clip(corr * 0.5, 0.0, 1.0))
     else:
-        best_c = -1.0
-        for lag in range(-4, 5):
-            if lag == 0:
-                mm, aa = m, a
-            elif lag > 0:
-                mm, aa = m[lag:], a[:-lag]
-            else:
-                mm, aa = m[:lag], a[-lag:]
-            if len(mm) < 10:
-                continue
-            c = float(np.dot(mm, aa) / (len(mm) * (np.std(mm) + 1e-8) * (np.std(aa) + 1e-8)))
-            if c > best_c:
-                best_c = c
-        corr = max(0.0, best_c)
+        # ASR heard nothing clear (noise/quiet mic) OR raised an error -> inconclusive (never PASS, never false FAKE)
+        spoken_match = None
+        transcript = asr_msg or "Chưa nghe rõ các chữ số cần đọc."
+        av_score = float(np.clip(corr * 0.5, 0.0, 1.0))
 
-    asr_match, asr_msg = _transcribe_digits(wav_path, challenge_code)
-
-    hop = int(0.05 * sr)
-    rms_50ms = np.array(
-        [
-            float(np.sqrt(np.mean(audio_samples[i : i + hop] ** 2)))
-            for i in range(0, len(audio_samples) - hop, hop)
-        ],
-        dtype=np.float64,
-    )
-    thresh = max(0.015, float(np.percentile(rms_50ms, 85)) * 0.25)
-    peaks, _ = signal.find_peaks(rms_50ms, height=thresh, distance=4)
-
-    if asr_match is not None and asr_msg is not None:
-        spoken_match = asr_match
-        transcript = asr_msg
-    else:
-        spoken_match = len(peaks) >= max(2, len(challenge_code) - 2)
-        transcript = (
-            "Ghi nhận giọng đọc hợp lệ."
-            if spoken_match
-            else "Chưa nghe đủ các chữ số cần đọc."
-        )
-
-    av_score = (
-        float(np.clip(0.35 + corr * 0.65, 0.0, 1.0))
-        if spoken_match
-        else float(np.clip(corr * 0.5, 0.0, 1.0))
-    )
-    return round(av_score, 4), spoken_match, transcript
+    return round(av_score, 4), spoken_match, transcript, diag
 
 
 def _pack_layers(layer_map: dict[str, LayerResult]) -> dict[str, dict[str, str]]:
@@ -1056,13 +1119,17 @@ class DefendEngine:
                 method, bpm, snr_db, rppg_score = None, None, None, None
                 layer_results["rppg"] = LayerResult("error", "Không thể phân tích tín hiệu sinh học.")
 
-            av_score, spoken_match, transcript = _analyze_av_sync(
+            av_score, spoken_match, transcript, av_diag = _analyze_av_sync(
                 mar_arr, ts_arr, audio_samples, sr, tmp_wav_path, challenge_code
             )
             if av_score is None:
                 layer_results["lip_sync"] = LayerResult("inconclusive", "Không đọc được luồng âm thanh.")
-            elif spoken_match is False or av_score < _TH_AV_HARD_FAIL:
-                layer_results["lip_sync"] = LayerResult("fail", transcript or "Khẩu hình và giọng đọc không khớp.")
+            elif spoken_match is False:
+                layer_results["lip_sync"] = LayerResult("fail", transcript or "Dãy số đọc chưa khớp.")
+            elif spoken_match is None:
+                layer_results["lip_sync"] = LayerResult("inconclusive", transcript or "Chưa nghe rõ giọng đọc. Vui lòng nói rõ hơn gần micro.")
+            elif av_score < _TH_AV_HARD_FAIL:
+                layer_results["lip_sync"] = LayerResult("fail", "Khẩu hình và giọng đọc không khớp.")
             elif av_score >= _TH_AV_PASS:
                 layer_results["lip_sync"] = LayerResult("pass", "Khẩu hình và giọng đọc phù hợp.")
             else:
@@ -1135,6 +1202,7 @@ class DefendEngine:
                     "lip_sync": {
                         "av_sync_score": av_score,
                         "spoken_digits_match": spoken_match,
+                        **av_diag,
                     },
                     "challenge_geometry": {
                         "yaw_pos_delta": round(float(np.max(yaw_list) - np.median(yaw_list)), 4)

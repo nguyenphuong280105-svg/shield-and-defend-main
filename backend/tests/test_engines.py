@@ -294,3 +294,67 @@ def test_shield_pgd_runs_and_returns_valid_metrics():
     assert body["face_detected"] is True
     assert body["psnr"] > 25.0
     assert 0.0 <= body["resize_evasion_score"] <= 1.0
+
+
+def test_lip_sync_empty_asr_returns_inconclusive_not_fake(monkeypatch):
+    """Regression test: when Whisper/VAD returns empty transcript on noisy/quiet audio,
+    lip_sync must return spoken_match=None (INCONCLUSIVE), never False (FAKE) and never True (PASS).
+    """
+    from app import defend_engine as de
+
+    class _EmptyWhisper:
+        def transcribe(self, *args, **kwargs):
+            return iter([]), None
+
+    monkeypatch.setattr(de, "_get_whisper_model", lambda: _EmptyWhisper())
+    sr = 16000
+    # 2s noisy low-amplitude audio above mic_too_quiet floor (0.008)
+    rng = np.random.default_rng(7)
+    audio = rng.normal(0.0, 0.015, 2 * sr).astype(np.float32)
+    mar = np.full(50, 0.25, dtype=np.float64)
+    ts = np.linspace(0.0, 2.0, 50)
+    score, match, msg, diag = de._analyze_av_sync(mar, ts, audio, sr, "dummy.wav", "4829")
+    assert match is None
+    assert diag["asr_status"] == "empty_transcript"
+    assert score is not None and score < 0.5
+    assert "không nghe rõ" in (msg or "").lower()
+
+
+def test_lip_sync_wrong_digits_still_fails(monkeypatch):
+    """Regression test: when Whisper clearly hears WRONG digits, spoken_match must be False (FAKE)."""
+    from app import defend_engine as de
+
+    class _Seg:
+        text = "1 2 3 4"
+
+    class _WrongWhisper:
+        def transcribe(self, *args, **kwargs):
+            return iter([_Seg()]), None
+
+    monkeypatch.setattr(de, "_get_whisper_model", lambda: _WrongWhisper())
+    sr = 16000
+    audio = np.full(sr, 0.05, dtype=np.float32)
+    mar = np.full(25, 0.25, dtype=np.float64)
+    ts = np.linspace(0.0, 1.0, 25)
+    _, match, msg, diag = de._analyze_av_sync(mar, ts, audio, sr, "dummy.wav", "4829")
+    assert match is False
+    assert diag["asr_status"] == "mismatch"
+    assert diag["heard_digits"] == "1234"
+    assert "chưa khớp" in (msg or "").lower()
+
+
+def test_active_window_mar_audio_corr_survives_long_silence():
+    """Regression test: 7s silence/head-turn + 3s synced speaking must still yield strong correlation."""
+    from app.defend_engine import _compute_mar_audio_corr
+
+    n = 250  # 10s @ 25 fps
+    audio_env = np.full(n, 0.002, dtype=np.float64)
+    mar = np.full(n, 0.12, dtype=np.float64)
+    # 3s active speech burst (frames 150..225)
+    t = np.linspace(0, 4 * np.pi, 75)
+    burst = 0.5 * (1.0 - np.cos(t))
+    audio_env[150:225] = 0.002 + 0.12 * burst
+    mar[150:225] = 0.12 + 0.25 * burst
+
+    corr = _compute_mar_audio_corr(mar, audio_env)
+    assert corr > 0.85
