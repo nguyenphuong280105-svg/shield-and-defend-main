@@ -11,7 +11,6 @@ import {
   Moon,
   ScanFace,
   Shield,
-  ShieldCheck,
   Sparkles,
   Sun,
 } from "lucide-react";
@@ -46,20 +45,14 @@ export function LandingPage() {
       <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--surface-card)]/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
           <Link href="/" className="flex items-center gap-3">
-            <span
-              className="flex h-10 w-10 items-center justify-center rounded-xl text-white shadow-sm"
-              style={{
-                background:
-                  "linear-gradient(135deg, #21788C 0%, #175A6B 100%)",
-              }}
-            >
+            <span className="flex h-10 w-10 items-center justify-center rounded-none bg-[var(--primary-accent)] text-white">
               <Shield className="h-5 w-5" aria-hidden="true" />
             </span>
-            <div>
-              <span className="block text-[17px] font-bold leading-tight">
+            <div className="min-w-0">
+              <span className="block truncate text-[16px] sm:text-[17px] font-bold leading-tight">
                 Defend &amp; Shield
               </span>
-              <span className="block text-[11.5px] text-[var(--text-secondary)]">
+              <span className="hidden sm:block text-[11.5px] text-[var(--text-secondary)]">
                 Bảo vệ ảnh &amp; eKYC chống Deepfake
               </span>
             </div>
@@ -91,7 +84,7 @@ export function LandingPage() {
               type="button"
               onClick={toggleTheme}
               aria-label="Đổi giao diện Sáng / Tối"
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="flex h-10 w-10 items-center justify-center rounded-none border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               {theme === "dark" ? (
                 <Sun className="h-4 w-4" />
@@ -101,7 +94,7 @@ export function LandingPage() {
             </button>
             <Link
               href="/app"
-              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--primary-accent)] px-4 text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--primary-pressed)]"
+              className="inline-flex h-10 shrink-0 whitespace-nowrap items-center gap-2 rounded-none bg-[var(--primary-accent)] px-3.5 sm:px-4 text-[13px] sm:text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--primary-pressed)]"
             >
               <span>Mở ứng dụng</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -113,12 +106,8 @@ export function LandingPage() {
       <main id="main-content">
         {/* Hero */}
         <section className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:py-16">
-          <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-center">
+          <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
             <div className="lg:col-span-7 space-y-5">
-              <span className="inline-flex items-center gap-2 rounded-full border border-[var(--primary-accent)]/35 bg-[var(--primary-accent)]/10 px-3.5 py-1.5 text-[12px] font-bold text-[var(--primary-accent)]">
-                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                Nền tảng NCKH · Báo cáo số liệu trung thực
-              </span>
               <h1 className="text-3xl font-extrabold tracking-tight sm:text-4xl lg:text-[42px] lg:leading-[1.18]">
                 Bảo vệ ảnh chân dung &amp; xác thực danh tính trước Deepfake
               </h1>
@@ -135,14 +124,14 @@ export function LandingPage() {
               <div className="flex flex-wrap gap-3 pt-1">
                 <Link
                   href="/app"
-                  className="inline-flex h-12 items-center gap-2 rounded-xl bg-[var(--primary-accent)] px-6 text-[15px] font-semibold text-white shadow-sm transition-colors hover:bg-[var(--primary-pressed)]"
+                  className="inline-flex h-12 items-center gap-2 rounded-none bg-[var(--primary-accent)] px-6 text-[15px] font-semibold text-white transition-colors hover:bg-[var(--primary-pressed)]"
                 >
                   <span>Vào khu ứng dụng</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </Link>
                 <Link
                   href="/verify"
-                  className="inline-flex h-12 items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-5 text-[15px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-sunken)]"
+                  className="inline-flex h-12 items-center gap-2 rounded-none border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-5 text-[15px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-sunken)]"
                 >
                   <FileCheck2 className="h-4 w-4 text-[var(--primary-accent)]" aria-hidden="true" />
                   <span>Kiểm tra tính toàn vẹn</span>
@@ -150,45 +139,64 @@ export function LandingPage() {
               </div>
             </div>
 
-            <div className="lg:col-span-5">
-              <div className="hero-paper-card p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-bold uppercase tracking-wider text-[var(--primary-accent)]">
-                    Thông số đo kiểm thực tế
-                  </span>
-                  <span className="font-mono-code rounded-full bg-[var(--surface-sunken)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)]">
-                    PyTorch CPU · NCKH
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <MetricBox
-                    label="PGD-10 (ε=0.03)"
-                    value="34.95%"
-                    sub="Đánh lừa chéo CASIA"
-                  />
-                  <MetricBox
-                    label="PSNR / SSIM"
-                    value="34.1 dB"
-                    sub="SSIM 0.743 đo thật"
-                  />
-                  <MetricBox
-                    label="rPPG POS/CHROM"
-                    value="20–30s"
-                    sub="APCER 0% (mẫu thử)"
-                  />
-                  <MetricBox
-                    label="Hash-chain"
-                    value="SHA-256"
-                    sub="Chỉ ghi từ máy chủ"
-                  />
-                </div>
-                <p className="text-[12px] leading-relaxed text-[var(--text-muted)]">
-                  Số liệu trích trực tiếp từ <code className="font-mono-code">EVALUATION.md</code>.
-                  Khi thiếu tín hiệu hoặc máy chủ lỗi, hệ thống trả{" "}
-                  <em>&ldquo;Chưa kết luận được&rdquo;</em> /{" "}
-                  <em>&ldquo;Không xác thực được&rdquo;</em>.
-                </p>
+            <div className="lg:col-span-5 space-y-2.5">
+              <div className="text-[12.5px] font-bold uppercase tracking-wider text-[var(--primary-accent)]">
+                Thông số đo kiểm thực tế
               </div>
+              <table className="w-full border-collapse border border-[var(--border-strong)] bg-[var(--surface-card)] text-left text-[13px]">
+                <tbody>
+                  <tr className="border-b border-[var(--border-subtle)]">
+                    <th className="border-r border-[var(--border-subtle)] px-3.5 py-2.5 font-semibold text-[var(--text-secondary)]">
+                      PGD-10 (ε=0.03)
+                    </th>
+                    <td className="font-mono-code px-3.5 py-2.5 font-bold text-[var(--text-primary)]">
+                      67.05%
+                    </td>
+                    <td className="px-3.5 py-2.5 text-[12px] text-[var(--text-muted)]">
+                      Đánh lừa chéo CASIA
+                    </td>
+                  </tr>
+                  <tr className="border-b border-[var(--border-subtle)]">
+                    <th className="border-r border-[var(--border-subtle)] px-3.5 py-2.5 font-semibold text-[var(--text-secondary)]">
+                      PSNR / SSIM
+                    </th>
+                    <td className="font-mono-code px-3.5 py-2.5 font-bold text-[var(--text-primary)]">
+                      38.94 dB
+                    </td>
+                    <td className="px-3.5 py-2.5 text-[12px] text-[var(--text-muted)]">
+                      SSIM 0.9438 đo thật
+                    </td>
+                  </tr>
+                  <tr className="border-b border-[var(--border-subtle)]">
+                    <th className="border-r border-[var(--border-subtle)] px-3.5 py-2.5 font-semibold text-[var(--text-secondary)]">
+                      rPPG POS/CHROM
+                    </th>
+                    <td className="font-mono-code px-3.5 py-2.5 font-bold text-[var(--text-primary)]">
+                      20–30s
+                    </td>
+                    <td className="px-3.5 py-2.5 text-[12px] text-[var(--text-muted)]">
+                      APCER 0% (mẫu thử)
+                    </td>
+                  </tr>
+                  <tr>
+                    <th className="border-r border-[var(--border-subtle)] px-3.5 py-2.5 font-semibold text-[var(--text-secondary)]">
+                      Hash-chain
+                    </th>
+                    <td className="font-mono-code px-3.5 py-2.5 font-bold text-[var(--text-primary)]">
+                      SHA-256
+                    </td>
+                    <td className="px-3.5 py-2.5 text-[12px] text-[var(--text-muted)]">
+                      Chỉ ghi từ máy chủ
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              <p className="text-[12px] leading-relaxed text-[var(--text-muted)]">
+                Số liệu trích trực tiếp từ <code className="font-mono-code">EVALUATION.md</code>.
+                Khi thiếu tín hiệu hoặc máy chủ lỗi, hệ thống trả{" "}
+                <em>&ldquo;Chưa kết luận được&rdquo;</em> /{" "}
+                <em>&ldquo;Không xác thực được&rdquo;</em>.
+              </p>
             </div>
           </div>
         </section>
@@ -286,7 +294,7 @@ export function LandingPage() {
                 <div className="mt-5">
                   <Link
                     href="/app#shield"
-                    className="inline-flex items-center gap-2 rounded-xl bg-[var(--primary-accent)] px-4 py-2.5 text-[13.5px] font-semibold text-white hover:bg-[var(--primary-pressed)]"
+                    className="inline-flex items-center gap-2 rounded-none bg-[var(--primary-accent)] px-4 py-2.5 text-[13.5px] font-semibold text-white hover:bg-[var(--primary-pressed)]"
                   >
                     <Sparkles className="h-4 w-4" />
                     <span>Thử Shield ngay</span>
@@ -310,7 +318,7 @@ export function LandingPage() {
                 <div className="mt-5">
                   <Link
                     href="/app#defend"
-                    className="inline-flex items-center gap-2 rounded-xl bg-[var(--secondary-accent)] px-4 py-2.5 text-[13.5px] font-semibold text-white hover:opacity-90"
+                    className="inline-flex items-center gap-2 rounded-none bg-[var(--secondary-accent)] px-4 py-2.5 text-[13.5px] font-semibold text-white hover:opacity-90"
                   >
                     <ScanFace className="h-4 w-4" />
                     <span>Thử Defend eKYC</span>
@@ -361,28 +369,6 @@ export function LandingPage() {
   );
 }
 
-function MetricBox({
-  label,
-  value,
-  sub,
-}: {
-  label: string;
-  value: string;
-  sub: string;
-}) {
-  return (
-    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3">
-      <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-        {label}
-      </div>
-      <div className="font-mono-code mt-1 text-[18px] font-bold text-[var(--text-primary)]">
-        {value}
-      </div>
-      <div className="mt-0.5 text-[11px] text-[var(--text-secondary)]">{sub}</div>
-    </div>
-  );
-}
-
 function BenefitCard({
   icon,
   title,
@@ -394,7 +380,7 @@ function BenefitCard({
 }) {
   return (
     <div className="paper-card p-5">
-      <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--primary-accent)]/12 text-[var(--primary-accent)]">
+      <div className="flex h-10 w-10 items-center justify-center rounded-none bg-[var(--primary-accent)]/12 text-[var(--primary-accent)]">
         {icon}
       </div>
       <h3 className="mt-3.5 text-[16px] font-bold">{title}</h3>

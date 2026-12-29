@@ -57,15 +57,15 @@ export function VerificationResultView({
           type="button"
           onClick={onBack}
           aria-label="Quay lại"
-          className="flex h-10 w-10 items-center justify-center rounded-xl text-[#1D2930] transition-colors hover:bg-[#E6DDCD]/60"
+          className="flex h-10 w-10 items-center justify-center rounded-xl text-[var(--text-primary)] transition-colors hover:bg-[#E6DDCD]/60"
         >
           <ArrowLeft className="h-5 w-5" aria-hidden="true" />
         </button>
         <div>
-          <h1 className="text-[19px] font-bold text-[#1D2930]">
+          <h1 className="text-[19px] font-bold text-[var(--text-primary)]">
             Kết quả phân tích
           </h1>
-          <p className="text-[12.5px] text-[#5F6A71]">
+          <p className="text-[12.5px] text-[var(--text-muted)]">
             {formatDateTime(timestamp)}
           </p>
         </div>
@@ -169,28 +169,28 @@ function VerificationBody({
             <SealStamp label="ĐÃ XÁC THỰC" size={84} />
           )}
         </div>
-        <p className="mt-3.5 text-[13.5px] leading-relaxed text-[#4A5860]">
+        <p className="mt-3.5 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
           {result.reason || subtitle}
         </p>
       </div>
 
       {/* Challenge Code */}
       <div className="paper-card flex items-center justify-between gap-4 px-4 py-3.5">
-        <div className="flex items-center gap-2 text-[13.5px] text-[#4A5860]">
+        <div className="flex items-center gap-2 text-[13.5px] text-[var(--text-secondary)]">
           <Hash className="h-4 w-4 text-[#9A5B3F]" aria-hidden="true" />
           <span>Mã thử thách</span>
         </div>
-        <span className="font-mono-code text-[17px] font-bold tracking-[0.22em] text-[#1D2930]">
+        <span className="font-mono-code text-[17px] font-bold tracking-[0.22em] text-[var(--text-primary)]">
           {result.challengeCode ? formatSpacedCode(result.challengeCode) : "--"}
         </span>
       </div>
 
       {/* Multi-layer Analysis */}
       <div className="pt-2">
-        <h3 className="text-[16.5px] font-bold text-[#1D2930]">
+        <h3 className="text-[16.5px] font-bold text-[var(--text-primary)]">
           Phân tích đa lớp
         </h3>
-        <p className="text-[12.5px] text-[#5F6A71]">
+        <p className="text-[12.5px] text-[var(--text-muted)]">
           Chỉ hiển thị số liệu đo thực tế từ video/âm thanh
         </p>
       </div>
@@ -215,10 +215,10 @@ function VerificationBody({
               <Activity className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-[15px] font-bold text-[#1D2930]">
+              <div className="text-[15px] font-bold text-[var(--text-primary)]">
                 Sinh trắc học vi mạch
               </div>
-              <div className="text-[12.5px] text-[#5F6A71]">
+              <div className="text-[12.5px] text-[var(--text-muted)]">
                 rPPG · {result.rppgMethod || "POS / CHROM"}
               </div>
             </div>
@@ -248,23 +248,23 @@ function VerificationBody({
               toneColor={scoreColor(result.rppgScore)}
             />
           ) : (
-            <div className="rounded-lg bg-[#F0E9DC] px-3 py-2 text-[12.5px] text-[#5F6A71]">
+            <div className="rounded-lg bg-[var(--surface-sunken)] px-3 py-2 text-[12.5px] text-[var(--text-muted)]">
               Chưa đo được điểm rPPG.
             </div>
           )}
 
           <div className="space-y-1.5 text-[12.5px]">
             <div className="flex justify-between">
-              <span className="text-[#5F6A71]">Nhịp tim đo thực tế</span>
-              <span className="font-mono-code text-[#4A5860]">
+              <span className="text-[var(--text-muted)]">Nhịp tim đo thực tế</span>
+              <span className="font-mono-code text-[var(--text-secondary)]">
                 {result.measuredBpm != null
                   ? `${result.measuredBpm.toFixed(1)} BPM`
                   : "Chưa đo được"}
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[#5F6A71]">Tỷ lệ tín hiệu/nhiễu (SNR)</span>
-              <span className="font-mono-code text-[#4A5860]">
+              <span className="text-[var(--text-muted)]">Tỷ lệ tín hiệu/nhiễu (SNR)</span>
+              <span className="font-mono-code text-[var(--text-secondary)]">
                 {result.rppgSnrDb != null
                   ? `${result.rppgSnrDb.toFixed(2)} dB`
                   : "Chưa đo được"}
@@ -292,10 +292,10 @@ function VerificationBody({
               <Waves className="h-5 w-5" aria-hidden="true" />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-[15px] font-bold text-[#1D2930]">
+              <div className="text-[15px] font-bold text-[var(--text-primary)]">
                 Khẩu hình &amp; Giọng đọc
               </div>
-              <div className="text-[12.5px] text-[#5F6A71]">
+              <div className="text-[12.5px] text-[var(--text-muted)]">
                 Tương quan mở môi – âm lượng &amp; khớp số
               </div>
             </div>
@@ -325,15 +325,15 @@ function VerificationBody({
               toneColor={scoreColor(result.avSyncScore)}
             />
           ) : (
-            <div className="rounded-lg bg-[#F0E9DC] px-3 py-2 text-[12.5px] text-[#5F6A71]">
+            <div className="rounded-lg bg-[var(--surface-sunken)] px-3 py-2 text-[12.5px] text-[var(--text-muted)]">
               Chưa đo được điểm đồng bộ khẩu hình.
             </div>
           )}
 
           <div className="space-y-1.5 text-[12.5px]">
             <div className="flex justify-between">
-              <span className="text-[#5F6A71]">Đọc đúng dãy số</span>
-              <span className="font-mono-code text-[#4A5860]">
+              <span className="text-[var(--text-muted)]">Đọc đúng dãy số</span>
+              <span className="font-mono-code text-[var(--text-secondary)]">
                 {result.spokenDigitsMatch === true
                   ? "Khớp"
                   : result.spokenDigitsMatch === false
@@ -343,8 +343,8 @@ function VerificationBody({
             </div>
             {result.recognizedTranscript && (
               <div className="flex justify-between gap-2">
-                <span className="text-[#5F6A71]">Nhận dạng giọng nói</span>
-                <span className="font-mono-code truncate text-[#4A5860]">
+                <span className="text-[var(--text-muted)]">Nhận dạng giọng nói</span>
+                <span className="font-mono-code truncate text-[var(--text-secondary)]">
                   {result.recognizedTranscript}
                 </span>
               </div>
@@ -369,10 +369,10 @@ function VerificationBody({
           )}
         </div>
         <div>
-          <div className="text-[15.5px] font-bold text-[#1D2930]">
+          <div className="text-[15.5px] font-bold text-[var(--text-primary)]">
             Kiểm tra thiết bị
           </div>
-          <div className="text-[12.5px] text-[#5F6A71]">Phát hiện camera ảo</div>
+          <div className="text-[12.5px] text-[var(--text-muted)]">Phát hiện camera ảo</div>
           <div className="mt-2">
             <StatusBadge
               label={result.isVirtualCam ? "Nghi camera ảo" : "Chưa hỗ trợ"}
@@ -502,7 +502,7 @@ function ShieldBody({
           </div>
           {!result.isSimulated && <SealStamp label="ĐÃ NIÊM PHONG" size={84} />}
         </div>
-        <p className="mt-3.5 text-[13.5px] leading-relaxed text-[#4A5860]">
+        <p className="mt-3.5 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
           {result.note ||
             "Nhiễu đối nghịch đã được tối ưu và đo đạc trên mô hình kiểm chứng."}
         </p>
@@ -530,34 +530,34 @@ function ShieldBody({
             toneColor="#2C7A52"
           />
         ) : (
-          <div className="rounded-lg bg-[#F0E9DC] px-3 py-2 text-[12.5px] text-[#5F6A71]">
+          <div className="rounded-lg bg-[var(--surface-sunken)] px-3 py-2 text-[12.5px] text-[var(--text-muted)]">
             Chưa đo được tỷ lệ đánh lừa (chế độ mô phỏng).
           </div>
         )}
         <div className="h-px bg-[#E6DDCD]" />
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-          <div className="rounded-xl border border-[#E6DDCD] bg-[#F0E9DC] p-2.5">
-            <div className="text-[11px] text-[#5F6A71]">PSNR</div>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-2.5">
+            <div className="text-[11px] text-[var(--text-muted)]">PSNR</div>
             <div className="font-mono-code mt-1 text-[13px] font-bold text-[#175A6B]">
               {result.psnr != null ? `${result.psnr.toFixed(1)} dB` : "Chưa đo"}
             </div>
           </div>
-          <div className="rounded-xl border border-[#E6DDCD] bg-[#F0E9DC] p-2.5">
-            <div className="text-[11px] text-[#5F6A71]">SSIM</div>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-2.5">
+            <div className="text-[11px] text-[var(--text-muted)]">SSIM</div>
             <div className="font-mono-code mt-1 text-[13px] font-bold text-[#9A5B3F]">
               {result.ssim != null ? result.ssim.toFixed(3) : "Chưa đo"}
             </div>
           </div>
-          <div className="rounded-xl border border-[#E6DDCD] bg-[#F0E9DC] p-2.5">
-            <div className="text-[11px] text-[#5F6A71]">Đánh lừa</div>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-2.5">
+            <div className="text-[11px] text-[var(--text-muted)]">Đánh lừa</div>
             <div className="font-mono-code mt-1 text-[13px] font-bold text-[#2C7A52]">
               {result.evasionScore != null
                 ? formatPercent(result.evasionScore)
                 : "Chưa đo"}
             </div>
           </div>
-          <div className="rounded-xl border border-[#E6DDCD] bg-[#F0E9DC] p-2.5">
-            <div className="text-[11px] text-[#5F6A71]">Sau nén JPEG</div>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-sunken)] p-2.5">
+            <div className="text-[11px] text-[var(--text-muted)]">Sau nén JPEG</div>
             <div className="font-mono-code mt-1 text-[13px] font-bold text-[#175A6B]">
               {result.jpegEvasionScore != null
                 ? formatPercent(result.jpegEvasionScore)

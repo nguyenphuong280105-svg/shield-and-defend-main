@@ -74,10 +74,10 @@ export function HomeView({
               />
             </div>
 
-            <h1 className="mt-4 text-[19px] font-bold tracking-tight text-[#1D2930] sm:text-[21px]">
+            <h1 className="mt-4 text-[19px] font-bold tracking-tight text-[var(--text-primary)] sm:text-[21px]">
               Hệ thống đang bảo vệ
             </h1>
-            <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#4A5860]">
+            <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
               Hai lớp phòng thủ đang hoạt động: FGSM chống nhận diện AI và eKYC
               chống giả mạo khuôn mặt.
             </p>
@@ -93,18 +93,18 @@ export function HomeView({
             ) : (
               <div className="grid grid-cols-3 divide-x divide-[#E6DDCD]">
                 <div className="pr-3">
-                  <div className="font-mono-code text-[20px] font-bold text-[#1D2930]">
+                  <div className="font-mono-code text-[20px] font-bold text-[var(--text-primary)]">
                     {protectedCount}
                   </div>
-                  <div className="mt-0.5 text-[11.5px] text-[#4A5860]">
+                  <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
                     Ảnh đã bảo vệ
                   </div>
                 </div>
                 <div className="px-3">
-                  <div className="font-mono-code text-[20px] font-bold text-[#1D2930]">
+                  <div className="font-mono-code text-[20px] font-bold text-[var(--text-primary)]">
                     {verifiedCount}
                   </div>
-                  <div className="mt-0.5 text-[11.5px] text-[#4A5860]">
+                  <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
                     Phiên eKYC
                   </div>
                 </div>
@@ -112,7 +112,7 @@ export function HomeView({
                   <div
                     className={`truncate text-[18px] font-bold ${
                       latestVerification == null
-                        ? "text-[#4A5860]"
+                        ? "text-[var(--text-secondary)]"
                         : latestVerification.verdict === "PASS"
                         ? "text-[#2C7A52]"
                         : latestVerification.verdict === "FAKE" ||
@@ -125,21 +125,21 @@ export function HomeView({
                       ? "--"
                       : getVerdictLabel(latestVerification.verdict)}
                   </div>
-                  <div className="mt-0.5 text-[11.5px] text-[#4A5860]">
+                  <div className="mt-0.5 text-[11.5px] text-[var(--text-secondary)]">
                     Lần cuối
                   </div>
                 </div>
               </div>
             )}
 
-            <div className="mt-4 flex items-center gap-2.5 rounded-[14px] border border-[#E6DDCD] bg-white/75 px-3.5 py-3">
+            <div className="mt-4 flex items-center gap-2.5 rounded-[14px] border border-[var(--border-subtle)] bg-white/75 px-3.5 py-3">
               {latestVerification == null ? (
                 <>
                   <Info
-                    className="h-[17px] w-[17px] shrink-0 text-[#5F6A71]"
+                    className="h-[17px] w-[17px] shrink-0 text-[var(--text-muted)]"
                     aria-hidden="true"
                   />
-                  <span className="text-[12.5px] text-[#4A5860]">
+                  <span className="text-[12.5px] text-[var(--text-secondary)]">
                     Chưa có phiên xác thực eKYC nào.
                   </span>
                 </>
@@ -156,7 +156,7 @@ export function HomeView({
                       aria-hidden="true"
                     />
                   )}
-                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-[#1D2930]">
+                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-[var(--text-primary)]">
                     {latestVerification.isSimulated
                       ? "[Mô phỏng] Chưa xác thực thật"
                       : latestVerification.verdict === "PASS"
@@ -167,7 +167,7 @@ export function HomeView({
                         }`
                       : latestVerification.reason || getVerdictLabel(latestVerification.verdict)}
                   </span>
-                  <span className="shrink-0 text-[11.5px] text-[#5F6A71]">
+                  <span className="shrink-0 text-[11.5px] text-[var(--text-muted)]">
                     {formatRelativeTime(latestVerification.createdAt)}
                   </span>
                 </>
@@ -200,13 +200,13 @@ export function HomeView({
                   />
                 </span>
               </div>
-              <div className="mt-3.5 text-[15.5px] font-bold text-[#1D2930]">
+              <div className="mt-3.5 text-[15.5px] font-bold text-[var(--text-primary)]">
                 Bảo vệ ảnh
               </div>
               <div className="mt-0.5 text-[11.5px] font-bold tracking-wide text-[#175A6B]">
                 Shield
               </div>
-              <p className="mt-1.5 text-[12.5px] leading-relaxed text-[#4A5860]">
+              <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
                 Chèn nhiễu FGSM để AI không nhận diện được ảnh.
               </p>
             </button>
@@ -228,13 +228,13 @@ export function HomeView({
                   />
                 </span>
               </div>
-              <div className="mt-3.5 text-[15.5px] font-bold text-[#1D2930]">
+              <div className="mt-3.5 text-[15.5px] font-bold text-[var(--text-primary)]">
                 Xác thực danh tính
               </div>
               <div className="mt-0.5 text-[11.5px] font-bold tracking-wide text-[#9A5B3F]">
                 eKYC · Defend
               </div>
-              <p className="mt-1.5 text-[12.5px] leading-relaxed text-[#4A5860]">
+              <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
                 Đo nhịp tim qua da và khớp khẩu hình với giọng đọc.
               </p>
             </button>

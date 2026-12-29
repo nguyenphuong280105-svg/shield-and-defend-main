@@ -56,6 +56,15 @@ html.dark {
 @theme inline {
   --font-sans: var(--font-be-vietnam-pro), system-ui, -apple-system, sans-serif;
   --font-mono: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --radius: 0px;
+  --radius-xs: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --radius-2xl: 0px;
+  --radius-3xl: 0px;
+  --radius-full: 0px;
 }
 
 html,
@@ -74,7 +83,8 @@ body {
 /* Sharp-corner, flat design system: no border-radius or box-shadow except face guide, radio, and loading spinners */
 *,
 *::before,
-*::after {
+*::after,
+[class*="rounded-"] {
   border-radius: 0 !important;
   box-shadow: none !important;
 }

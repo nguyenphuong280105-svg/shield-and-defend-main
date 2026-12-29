@@ -520,10 +520,10 @@ export function DefendEkycView({
             <ScanFace className="h-[22px] w-[22px]" aria-hidden="true" />
           </div>
           <div>
-            <h1 className="text-[19px] font-bold text-[#1D2930]">
+            <h1 className="text-[19px] font-bold text-[var(--text-primary)]">
               Xác thực danh tính
             </h1>
-            <p className="text-[12.5px] text-[#4A5860]">
+            <p className="text-[12.5px] text-[var(--text-secondary)]">
               eKYC · rPPG (POS/CHROM) + Đồng bộ khẩu hình &amp; đọc số
             </p>
           </div>
@@ -561,16 +561,16 @@ export function DefendEkycView({
                 <Volume2 className="h-5 w-5" aria-hidden="true" />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-[13.5px] text-[#4A5860]">
+                <p className="text-[13.5px] text-[var(--text-secondary)]">
                   Vui lòng nhìn thẳng và đọc to dãy số:
                 </p>
                 <div
-                  className="font-mono-code mt-1 text-[28px] font-bold tracking-[0.2em] text-[#1D2930] sm:text-[30px]"
+                  className="font-mono-code mt-1 text-[28px] font-bold tracking-[0.2em] text-[var(--text-primary)] sm:text-[30px]"
                   aria-live="polite"
                 >
                   {formatSpacedCode(challenge)}
                 </div>
-                <p className="mt-1 text-[12px] text-[#5F6A71]">
+                <p className="mt-1 text-[12px] text-[var(--text-muted)]">
                   Hệ thống đo nhịp sống rPPG và đối chiếu khẩu hình + giọng đọc
                   trong {durationSec} giây.
                 </p>
@@ -581,7 +581,7 @@ export function DefendEkycView({
                 onClick={() => setChallenge(generateChallengeCode())}
                 title="Tạo mã mới"
                 aria-label="Tạo mã thử thách mới"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#9A5B3F] transition-colors hover:bg-[#9A5B3F]/12 disabled:text-[#5F6A71]"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#9A5B3F] transition-colors hover:bg-[#9A5B3F]/12 disabled:text-[var(--text-muted)]"
               >
                 <RefreshCw className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -714,7 +714,7 @@ export function DefendEkycView({
           {/* Duration selector (10-30s) */}
           <div className="paper-card p-4 space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-[13.5px] font-semibold text-[#1D2930]">
+              <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
                 Thời lượng ghi rPPG (10–30 giây)
               </span>
               <span className="font-mono-code text-[12px] font-bold text-[#175A6B]">
@@ -736,7 +736,7 @@ export function DefendEkycView({
                     className={`rounded-xl border py-2 font-mono-code text-[13px] font-semibold transition-colors ${
                       selected
                         ? "border-[#175A6B] bg-[#175A6B]/14 text-[#175A6B]"
-                        : "border-[#E6DDCD] bg-[#F0E9DC] text-[#4A5860] hover:border-[#CFC3AE]"
+                        : "border-[var(--border-subtle)] bg-[var(--surface-sunken)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]"
                     }`}
                   >
                     {sec}s
@@ -748,11 +748,11 @@ export function DefendEkycView({
 
           {/* Privacy Consent & Controls */}
           <div className="paper-card space-y-3.5 p-4">
-            <div className="rounded-xl border border-[#E6DDCD] bg-[#F0E9DC]/70 p-3.5 space-y-2.5">
-              <div className="flex items-start gap-2 text-[12px] leading-relaxed text-[#4A5860]">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-sunken)]/70 p-3.5 space-y-2.5">
+              <div className="flex items-start gap-2 text-[12px] leading-relaxed text-[var(--text-secondary)]">
                 <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#175A6B]" aria-hidden="true" />
                 <div>
-                  <strong className="text-[#1D2930]">Lưu trữ &amp; Quyền riêng tư:</strong>{" "}
+                  <strong className="text-[var(--text-primary)]">Lưu trữ &amp; Quyền riêng tư:</strong>{" "}
                   Video khuôn mặt và âm thanh chỉ được xử lý tạm thời trong bộ
                   nhớ/phiên trên máy chủ AI và <strong>xoá ngay sau khi có kết quả</strong>{" "}
                   (0 giây lưu trữ dài hạn). Chỉ mã băm kiểm toán (hash-chain) và
@@ -769,9 +769,9 @@ export function DefendEkycView({
                     setConsentGiven(e.target.checked);
                     if (e.target.checked) setErrorBanner(null);
                   }}
-                  className="mt-0.5 h-4 w-4 rounded border-[#CFC3AE] text-[#175A6B] focus:ring-[#175A6B]"
+                  className="mt-0.5 h-4 w-4 rounded border-[var(--border-strong)] text-[#175A6B] focus:ring-[#175A6B]"
                 />
-                <span className="text-[13px] font-semibold text-[#1D2930]">
+                <span className="text-[13px] font-semibold text-[var(--text-primary)]">
                   Tôi đồng ý cho hệ thống thu hình ảnh khuôn mặt và giọng nói để
                   xác thực thực thể sống.
                 </span>
@@ -783,9 +783,9 @@ export function DefendEkycView({
                   checked={saveVideoConsent}
                   disabled={busy}
                   onChange={(e) => setSaveVideoConsent(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-[#CFC3AE] text-[#175A6B] focus:ring-[#175A6B]"
+                  className="mt-0.5 h-4 w-4 rounded border-[var(--border-strong)] text-[#175A6B] focus:ring-[#175A6B]"
                 />
-                <span className="text-[12px] text-[#4A5860]">
+                <span className="text-[12px] text-[var(--text-secondary)]">
                   (Tuỳ chọn) Tôi đồng ý lưu tạm video để kiểm định; nếu không chọn,
                   máy chủ tự động xoá video ngay sau khi phân tích.
                 </span>
@@ -801,7 +801,7 @@ export function DefendEkycView({
                 style={{ backgroundColor: phaseMeta.lightColor }}
                 aria-hidden="true"
               />
-              <span className="flex-1 text-[13px] leading-snug text-[#1D2930]">
+              <span className="flex-1 text-[13px] leading-snug text-[var(--text-primary)]">
                 {status}
               </span>
               {(flow === "recording" || flow === "analyzing") && (
@@ -830,7 +830,7 @@ export function DefendEkycView({
               type="button"
               disabled={busy || !consentGiven}
               onClick={handlePrimaryAction}
-              className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#175A6B] px-5 text-[15px] font-semibold text-white transition-colors hover:bg-[#104652] disabled:cursor-not-allowed disabled:bg-[#E6DDCD] disabled:text-[#5F6A71]"
+              className="flex h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#175A6B] px-5 text-[15px] font-semibold text-white transition-colors hover:bg-[#104652] disabled:cursor-not-allowed disabled:bg-[#E6DDCD] disabled:text-[var(--text-muted)]"
             >
               {busy ? (
                 <Loader2 className="h-[18px] w-[18px] animate-spin" aria-hidden="true" />
@@ -843,11 +843,11 @@ export function DefendEkycView({
 
           {/* Guidance Card */}
           <div className="paper-card p-4">
-            <div className="flex items-center gap-2 text-[14px] font-semibold text-[#1D2930]">
+            <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--text-primary)]">
               <Lightbulb className="h-4 w-4 text-[#8A5A12]" aria-hidden="true" />
               <span>Điều kiện xác thực tốt nhất</span>
             </div>
-            <ul className="mt-2.5 space-y-1.5 text-[13px] leading-relaxed text-[#4A5860]">
+            <ul className="mt-2.5 space-y-1.5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
               <li>• Giữ khuôn mặt ổn định trong khung oval, nhìn thẳng camera.</li>
               <li>• Ánh sáng đều, tránh ngược sáng để tín hiệu rPPG rõ nét.</li>
               <li>• Đọc rõ ràng từng chữ số của mã thử thách.</li>
@@ -870,7 +870,7 @@ function TelemetryPill({
 }) {
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-full border border-[#E6DDCD] bg-[#FFFCF5] px-3 py-1.5 text-[12px] font-semibold"
+      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-1.5 text-[12px] font-semibold"
       style={{ color }}
     >
       {icon}
