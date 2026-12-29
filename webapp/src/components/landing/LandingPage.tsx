@@ -43,13 +43,13 @@ export function LandingPage() {
     <div className="min-h-screen bg-[var(--bg-paper)] text-[var(--text-primary)]">
       {/* Top Navbar */}
       <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--surface-card)]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
-          <Link href="/" className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-none bg-[var(--primary-accent)] text-white">
-              <Shield className="h-5 w-5" aria-hidden="true" />
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 sm:gap-4 px-3 py-3 sm:px-6 sm:py-3.5">
+          <Link href="/" className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <span className="flex h-9 w-9 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-none bg-[var(--primary-accent)] text-white">
+              <Shield className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
             </span>
             <div className="min-w-0">
-              <span className="block truncate text-[16px] sm:text-[17px] font-bold leading-tight">
+              <span className="block truncate text-[15px] sm:text-[17px] font-bold leading-tight">
                 Defend &amp; Shield
               </span>
               <span className="hidden sm:block text-[11.5px] text-[var(--text-secondary)]">
@@ -79,12 +79,12 @@ export function LandingPage() {
             </Link>
           </nav>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={toggleTheme}
               aria-label="Đổi giao diện Sáng / Tối"
-              className="flex h-10 w-10 items-center justify-center rounded-none border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-none border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               {theme === "dark" ? (
                 <Sun className="h-4 w-4" />
@@ -94,7 +94,7 @@ export function LandingPage() {
             </button>
             <Link
               href="/app"
-              className="inline-flex h-10 shrink-0 whitespace-nowrap items-center gap-2 rounded-none bg-[var(--primary-accent)] px-3.5 sm:px-4 text-[13px] sm:text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--primary-pressed)]"
+              className="inline-flex h-9 sm:h-10 shrink-0 whitespace-nowrap items-center gap-1.5 sm:gap-2 rounded-none bg-[var(--primary-accent)] px-2.5 sm:px-4 text-[12.5px] sm:text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--primary-pressed)]"
             >
               <span>Mở ứng dụng</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />

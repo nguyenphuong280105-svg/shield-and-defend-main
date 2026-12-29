@@ -132,7 +132,7 @@ export function HomeView({
               </div>
             )}
 
-            <div className="mt-4 flex items-center gap-2.5 rounded-[14px] border border-[var(--border-subtle)] bg-white/75 px-3.5 py-3">
+            <div className="mt-4 flex items-center gap-2.5 rounded-[14px] border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-3.5 py-3">
               {latestVerification == null ? (
                 <>
                   <Info
