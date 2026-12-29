@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
 
   const auth = authenticateUser(parsed.data);
   if (!auth.ok) {
-    return NextResponse.json({ error: auth.error }, { status: 401 });
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
 
   const token = signSessionToken(auth.user);

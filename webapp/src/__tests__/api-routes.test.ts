@@ -16,11 +16,14 @@ import { POST as shieldPost } from "@/app/api/shield/protect/route";
 import { POST as defendPost } from "@/app/api/defend/verify/route";
 import { POST as registerPost } from "@/app/api/auth/register/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
+import { POST as changePwPost } from "@/app/api/auth/change-password/route";
+import { POST as forgotPwPost } from "@/app/api/auth/forgot-password/route";
 import {
   GET as adminGet,
   PATCH as adminPatch,
 } from "@/app/api/admin/overview/route";
 import { DELETE as privacyDelete } from "@/app/api/privacy/data/route";
+import { resetLoginFailuresForTest, updateUserAdmin } from "@/lib/auth";
 import { resetRateLimitsForTest } from "@/lib/rate-limit";
 
 function createTestPngFile(name = "face.png"): File {
@@ -33,6 +36,7 @@ function createTestPngFile(name = "face.png"): File {
 describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
   beforeEach(() => {
     resetRateLimitsForTest();
+    resetLoginFailuresForTest();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ds-audit-"));
     process.env.AUDIT_DATA_DIR = tmpDir;
   });
@@ -211,8 +215,8 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     expect(tamperedJson.valid).toBe(false);
   });
 
-  it("supports register, login, and enforces RBAC on /api/admin/overview", async () => {
-    const adminReg = await registerPost(
+  it("registers guests only, enforces RBAC/lockout/isolation, and supports password flows", async () => {
+    const firstReg = await registerPost(
       new NextRequest("http://localhost/api/auth/register", {
         method: "POST",
         body: JSON.stringify({
@@ -222,9 +226,18 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
         }),
       })
     );
-    expect(adminReg.status).toBe(201);
-    const adminCookie = adminReg.cookies.get("ds_session")?.value;
+    expect(firstReg.status).toBe(201);
+    const firstJson = (await firstReg.json()) as {
+      user: { id: string; role: string };
+    };
+    // Registration NEVER creates admin automatically
+    expect(firstJson.user.role).toBe("user");
+    const adminCookie = firstReg.cookies.get("ds_session")?.value;
     expect(adminCookie).toBeTruthy();
+
+    // Promote first user via server-side helper (same as scripts/create-admin.mjs)
+    const promoted = updateUserAdmin(firstJson.user.id, { role: "admin" });
+    expect(promoted.ok).toBe(true);
 
     const userReg = await registerPost(
       new NextRequest("http://localhost/api/auth/register", {
@@ -237,7 +250,26 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
       })
     );
     expect(userReg.status).toBe(201);
+    const userJson = (await userReg.json()) as {
+      user: { id: string; role: string };
+    };
+    expect(userJson.user.role).toBe("user");
     const userCookie = userReg.cookies.get("ds_session")?.value;
+
+    // Duplicate registration must NOT reveal whether email already exists
+    const dupReg = await registerPost(
+      new NextRequest("http://localhost/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "user@test.vn",
+          password: "password123",
+          displayName: "Dup",
+        }),
+      })
+    );
+    expect(dupReg.status).toBe(400);
+    const dupJson = (await dupReg.json()) as { error: string };
+    expect(dupJson.error).not.toContain("đã được đăng ký");
 
     // Normal user gets 403 on admin endpoint
     const userAdminReq = new NextRequest("http://localhost/api/admin/overview");
@@ -245,15 +277,17 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     const userAdminRes = await adminGet(userAdminReq);
     expect(userAdminRes.status).toBe(403);
 
-    // Admin gets 200 with user list
+    // Admin gets 200 with user list & anonymized systemLogs
     const adminReq = new NextRequest("http://localhost/api/admin/overview");
     adminReq.cookies.set("ds_session", adminCookie!);
     const adminRes = await adminGet(adminReq);
     expect(adminRes.status).toBe(200);
     const adminJson = (await adminRes.json()) as {
       users: Array<{ id: string; email: string; role: string }>;
+      systemLogs: Array<Record<string, unknown>>;
     };
     expect(adminJson.users.length).toBe(2);
+    expect(Array.isArray(adminJson.systemLogs)).toBe(true);
 
     // Admin cannot self-demote
     const selfDemoteReq = new NextRequest("http://localhost/api/admin/overview", {
@@ -267,17 +301,89 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     const selfDemoteRes = await adminPatch(selfDemoteReq);
     expect(selfDemoteRes.status).toBe(400);
 
-    // Login check
+    // Forgot password never reveals email existence
+    const forgotRes = await forgotPwPost(
+      new NextRequest("http://localhost/api/auth/forgot-password", {
+        method: "POST",
+        body: JSON.stringify({ email: "nonexistent@test.vn" }),
+      })
+    );
+    expect(forgotRes.status).toBe(200);
+
+    // Change password works for logged-in guest
+    const changeReq = new NextRequest("http://localhost/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({
+        currentPassword: "password123",
+        newPassword: "newpassword456",
+      }),
+    });
+    changeReq.cookies.set("ds_session", userCookie!);
+    const changeRes = await changePwPost(changeReq);
+    expect(changeRes.status).toBe(200);
+
+    // Login check with new password
     const loginRes = await loginPost(
       new NextRequest("http://localhost/api/auth/login", {
         method: "POST",
         body: JSON.stringify({
           email: "user@test.vn",
-          password: "password123",
+          password: "newpassword456",
         }),
       })
     );
     expect(loginRes.status).toBe(200);
+
+    // Failed login lockout after 5 wrong attempts
+    for (let i = 0; i < 5; i += 1) {
+      await loginPost(
+        new NextRequest("http://localhost/api/auth/login", {
+          method: "POST",
+          body: JSON.stringify({
+            email: "user@test.vn",
+            password: "wrongpassword",
+          }),
+        })
+      );
+    }
+    const lockedOutRes = await loginPost(
+      new NextRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "user@test.vn",
+          password: "newpassword456",
+        }),
+      })
+    );
+    expect(lockedOutRes.status).toBe(429);
+
+    // Admin locks guest account -> guest's session cookie is invalidated
+    const lockUserReq = new NextRequest("http://localhost/api/admin/overview", {
+      method: "PATCH",
+      body: JSON.stringify({
+        userId: userJson.user.id,
+        locked: true,
+      }),
+    });
+    lockUserReq.cookies.set("ds_session", adminCookie!);
+    const lockUserRes = await adminPatch(lockUserReq);
+    expect(lockUserRes.status).toBe(200);
+
+    const lockedUserAuditReq = new NextRequest("http://localhost/api/audit");
+    lockedUserAuditReq.cookies.set("ds_session", userCookie!);
+    const lockedUserAuditRes = await auditGet(lockedUserAuditReq);
+    expect(lockedUserAuditRes.status).toBe(401);
+
+    // Admin unlocks guest account
+    const unlockUserReq = new NextRequest("http://localhost/api/admin/overview", {
+      method: "PATCH",
+      body: JSON.stringify({
+        userId: userJson.user.id,
+        locked: false,
+      }),
+    });
+    unlockUserReq.cookies.set("ds_session", adminCookie!);
+    expect((await adminPatch(unlockUserReq)).status).toBe(200);
 
     // User A creates a simulated shield entry; User B cannot see it, Admin can
     const shieldFormA = new FormData();

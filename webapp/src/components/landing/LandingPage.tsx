@@ -15,6 +15,7 @@ import {
   Sun,
 } from "lucide-react";
 import { useAppStore } from "@/lib/store";
+import { MeMenu } from "@/components/auth/MeMenu";
 
 const FAQS = [
   {
@@ -99,6 +100,7 @@ export function LandingPage() {
               <span>Mở ứng dụng</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </Link>
+            <MeMenu />
           </div>
         </div>
       </header>

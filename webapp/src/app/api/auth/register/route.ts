@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
 
   const created = registerUser(parsed.data);
   if (!created.ok) {
-    return NextResponse.json({ error: created.error }, { status: 409 });
+    return NextResponse.json({ error: created.error }, { status: 400 });
   }
 
   const token = signSessionToken(created.user);

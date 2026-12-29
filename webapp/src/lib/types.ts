@@ -89,6 +89,7 @@ export interface AuthUser {
   email: string;
   displayName: string;
   role: UserRole;
+  locked?: boolean;
   createdAt: string;
 }
 

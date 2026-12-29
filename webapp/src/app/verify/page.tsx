@@ -11,6 +11,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { formatDateTime } from "@/lib/formatters";
+import { AppStoreProvider } from "@/lib/store";
+import { MeMenu } from "@/components/auth/MeMenu";
 import {
   getAuditStatusLabel,
   getAuditTypeLabel,
@@ -83,9 +85,12 @@ function VerifyContent() {
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             <span>Về ứng dụng</span>
           </Link>
-          <span className="text-[12px] font-semibold text-[var(--text-muted)]">
-            Không công khai dữ liệu cá nhân
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="hidden sm:inline text-[12px] font-semibold text-[var(--text-muted)]">
+              Không công khai dữ liệu cá nhân
+            </span>
+            <MeMenu />
+          </div>
         </div>
 
         <div className="paper-card p-6 space-y-5">
@@ -216,14 +221,16 @@ function VerifyContent() {
 
 export default function VerifyPage() {
   return (
-    <Suspense
-      fallback={
-        <div className="min-h-screen flex items-center justify-center bg-[var(--bg-paper)] text-[var(--text-secondary)]">
-          Đang tải trang kiểm tra tính toàn vẹn...
-        </div>
-      }
-    >
-      <VerifyContent />
-    </Suspense>
+    <AppStoreProvider>
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-[var(--bg-paper)] text-[var(--text-secondary)]">
+            Đang tải trang kiểm tra tính toàn vẹn...
+          </div>
+        }
+      >
+        <VerifyContent />
+      </Suspense>
+    </AppStoreProvider>
   );
 }

@@ -3,7 +3,7 @@ import { z } from "zod";
 import {
   listAllUsers,
   SESSION_COOKIE_NAME,
-  updateUserRole,
+  updateUserAdmin,
   verifySessionToken,
 } from "@/lib/auth";
 import { listServerAudit, verifyServerAuditChain } from "@/lib/server-audit";
@@ -35,9 +35,23 @@ export async function GET(request: NextRequest) {
   const auditItems = listServerAudit();
   const chainReport = verifyServerAuditChain();
 
+  // Strip any media/personal image/video references: admin only sees anonymized system metadata
+  const systemLogs = auditItems.slice(0, 100).map((item) => ({
+    id: item.id,
+    seq: item.seq ?? null,
+    type: item.type,
+    status: item.status,
+    timestamp: item.timestamp,
+    hashId: item.hashId,
+    title: item.title,
+    subtitle: item.subtitle,
+    isSimulated: Boolean(item.isSimulated),
+  }));
+
   return NextResponse.json({
     users,
     chainReport,
+    systemLogs,
     stats: {
       totalUsers: users.length,
       totalAudit: auditItems.length,
@@ -47,10 +61,15 @@ export async function GET(request: NextRequest) {
   });
 }
 
-const roleSchema = z.object({
-  userId: z.string().min(1),
-  role: z.enum(["user", "admin"]),
-});
+const adminPatchSchema = z
+  .object({
+    userId: z.string().min(1),
+    role: z.enum(["user", "admin"]).optional(),
+    locked: z.boolean().optional(),
+  })
+  .refine((d) => d.role !== undefined || d.locked !== undefined, {
+    message: "Cần cung cấp vai trò hoặc trạng thái khoá.",
+  });
 
 export async function PATCH(request: NextRequest) {
   const auth = requireAdmin(request);
@@ -63,19 +82,33 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: "Dữ liệu không hợp lệ." }, { status: 400 });
   }
 
-  const parsed = roleSchema.safeParse(body);
+  const parsed = adminPatchSchema.safeParse(body);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Vai trò không hợp lệ." }, { status: 400 });
-  }
-
-  if (parsed.data.userId === auth.user.id && parsed.data.role !== "admin") {
     return NextResponse.json(
-      { error: "Không thể tự hạ quyền Quản trị của chính mình." },
+      { error: parsed.error.issues[0]?.message ?? "Dữ liệu không hợp lệ." },
       { status: 400 }
     );
   }
 
-  const updated = updateUserRole(parsed.data.userId, parsed.data.role);
+  if (parsed.data.userId === auth.user.id) {
+    if (parsed.data.role !== undefined && parsed.data.role !== "admin") {
+      return NextResponse.json(
+        { error: "Không thể tự hạ quyền Quản trị của chính mình." },
+        { status: 400 }
+      );
+    }
+    if (parsed.data.locked === true) {
+      return NextResponse.json(
+        { error: "Không thể tự khoá tài khoản của chính mình." },
+        { status: 400 }
+      );
+    }
+  }
+
+  const updated = updateUserAdmin(parsed.data.userId, {
+    role: parsed.data.role,
+    locked: parsed.data.locked,
+  });
   if (!updated.ok) {
     return NextResponse.json({ error: updated.error }, { status: 404 });
   }

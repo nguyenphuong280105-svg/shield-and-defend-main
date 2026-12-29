@@ -21,6 +21,7 @@ import { useAppStore } from "@/lib/store";
 import type { TabId } from "@/lib/types";
 import { BackendConfigModal } from "@/components/home/BackendConfigModal";
 import { OnboardingModal } from "@/components/ui/OnboardingModal";
+import { MeMenu } from "@/components/auth/MeMenu";
 
 const CORE_NAV_ITEMS: Array<{
   id: TabId;
@@ -93,13 +94,7 @@ export function AppShell({
             onClick={() => onSelectTab("home")}
             className="flex items-center gap-3 text-left"
           >
-            <span
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-sm"
-              style={{
-                background:
-                  "linear-gradient(135deg, #21788C 0%, #175A6B 100%)",
-              }}
-            >
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center bg-[var(--primary-accent)] text-white">
               <Shield className="h-5 w-5" aria-hidden="true" />
             </span>
             <span className="min-w-0">
@@ -209,13 +204,7 @@ export function AppShell({
               onClick={() => onSelectTab("home")}
               className="flex items-center gap-2.5 text-left md:hidden"
             >
-              <span
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white shadow-sm"
-                style={{
-                  background:
-                    "linear-gradient(135deg, #21788C 0%, #175A6B 100%)",
-                }}
-              >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center bg-[var(--primary-accent)] text-white">
                 <Shield className="h-4 w-4" aria-hidden="true" />
               </span>
               <span className="text-[15px] sm:text-[16px] font-bold text-[var(--text-primary)] whitespace-nowrap">
@@ -267,10 +256,12 @@ export function AppShell({
                 onClick={() => setConfigOpen(true)}
                 title="Cấu hình máy chủ API"
                 aria-label="Cấu hình máy chủ API"
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-sunken)] hover:text-[var(--text-primary)]"
+                className="flex h-9 w-9 items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-sunken)] hover:text-[var(--text-primary)]"
               >
                 <SlidersHorizontal className="h-[18px] w-[18px]" />
               </button>
+
+              <MeMenu />
             </div>
           </div>
         </header>
