@@ -358,3 +358,39 @@ def test_active_window_mar_audio_corr_survives_long_silence():
 
     corr = _compute_mar_audio_corr(mar, audio_env)
     assert corr > 0.85
+
+
+def test_sface_identity_consistency_aligned_112():
+    import cv2
+    import mediapipe as mp
+    from app.defend_engine import align_face_5pts_112, compute_identity_consistency
+
+    bgr = cv2.imread(str(FIXTURE_PORTRAIT))
+    assert bgr is not None
+    h, w = bgr.shape[:2]
+    with mp.solutions.face_mesh.FaceMesh(static_image_mode=True, max_num_faces=1) as fm:
+        res = fm.process(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+        assert res.multi_face_landmarks
+        lm = res.multi_face_landmarks[0].landmark
+        pts5 = np.array(
+            [
+                [(lm[33].x + lm[133].x) * 0.5 * w, (lm[33].y + lm[133].y) * 0.5 * h],
+                [(lm[362].x + lm[263].x) * 0.5 * w, (lm[362].y + lm[263].y) * 0.5 * h],
+                [lm[1].x * w, lm[1].y * h],
+                [lm[61].x * w, lm[61].y * h],
+                [lm[291].x * w, lm[291].y * h],
+            ],
+            dtype=np.float32,
+        )
+
+    aligned = align_face_5pts_112(bgr, pts5)
+    assert aligned.shape == (112, 112, 3)
+
+    # Same person after JPEG Q=45 compression must score very high (> 0.90)
+    _, enc = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 45])
+    bgr_j45 = cv2.imdecode(enc, cv2.IMREAD_COLOR)
+    box = (0, 0, w, h)
+    sim_same = compute_identity_consistency(
+        [(bgr, box), (bgr_j45, box)], [pts5, pts5]
+    )
+    assert sim_same > 0.90

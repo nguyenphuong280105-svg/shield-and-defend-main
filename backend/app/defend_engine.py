@@ -26,6 +26,19 @@ from scipy import signal
 _MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
 _MINIFASNET_PATH = _MODELS_DIR / "minifasnet_v2.onnx"
 _DEEPFAKE_VIT_PATH = _MODELS_DIR / "community_forensics_vit_q.onnx"
+_SFACE_PATH = _MODELS_DIR / "face_recognition_sface_2021dec.onnx"
+
+# Standard 5-point ArcFace/SFace alignment template (112x112)
+_SFACE_TEMPLATE_5PTS = np.array(
+    [
+        [38.2946, 51.6963],  # left eye (image left)
+        [73.5318, 51.5014],  # right eye (image right)
+        [56.0252, 71.7366],  # nose tip
+        [41.5493, 92.3655],  # left mouth corner
+        [70.7299, 92.2041],  # right mouth corner
+    ],
+    dtype=np.float32,
+)
 
 # Toggle Layer 3 deepfake ViT (off by default on CPU; see EVALUATION.md)
 ENABLE_DEEPFAKE_DETECTOR = os.getenv("ENABLE_DEEPFAKE_DETECTOR", "false").lower() == "true"
@@ -192,6 +205,34 @@ _FAS_SESSION: ort.InferenceSession | None = None
 
 _DF_LOCK = threading.Lock()
 _DF_SESSION: ort.InferenceSession | None = None
+
+_SFACE_LOCK = threading.Lock()
+_SFACE_SESSION: ort.InferenceSession | None = None
+
+
+def _get_sface_session() -> ort.InferenceSession:
+    global _SFACE_SESSION
+    if _SFACE_SESSION is not None:
+        return _SFACE_SESSION
+    with _SFACE_LOCK:
+        if _SFACE_SESSION is not None:
+            return _SFACE_SESSION
+        if not _SFACE_PATH.exists():
+            raise FileNotFoundError("Thiếu mô hình xác thực đồng nhất khuôn mặt (SFace).")
+        _SFACE_SESSION = ort.InferenceSession(
+            str(_SFACE_PATH), providers=["CPUExecutionProvider"]
+        )
+        return _SFACE_SESSION
+
+
+def align_face_5pts_112(frame_bgr: np.ndarray, pts5: np.ndarray) -> np.ndarray:
+    """Align a face frame to the standard 112x112 SFace/ArcFace template using 5 landmarks."""
+    matrix, _ = cv2.estimateAffinePartial2D(
+        pts5.astype(np.float32), _SFACE_TEMPLATE_5PTS, method=cv2.LMEDS
+    )
+    if matrix is None:
+        return cv2.resize(frame_bgr, (112, 112), interpolation=cv2.INTER_LINEAR)
+    return cv2.warpAffine(frame_bgr, matrix, (112, 112), borderValue=0)
 
 
 def _get_minifasnet_session() -> ort.InferenceSession:
@@ -362,38 +403,43 @@ def run_deepfake_vit_scores(
 
 
 def compute_identity_consistency(
-    samples: list[tuple[np.ndarray, tuple[int, int, int, int]]]
+    samples: list[tuple[np.ndarray, tuple[int, int, int, int]]],
+    landmarks_5pts: list[np.ndarray | None] | None = None,
 ) -> float:
-    """Compute minimum cosine similarity between first face crop and later crops using FaceNet."""
+    """Compute minimum cosine similarity between first face crop and later crops using SFace (Apache 2.0)
+    with 5-point landmark alignment to 112x112.
+    """
     if len(samples) < 2:
         raise ValueError("Không đủ khung hình để kiểm tra đồng nhất danh tính.")
-    import torch
-    import torch.nn.functional as F
-    from .shield_engine import shield_engine
+    sess = _get_sface_session()
+    in_name = sess.get_inputs()[0].name
 
-    shield_engine._ensure_models()
-    model = shield_engine._surrogate
-    device = shield_engine._device
-    assert model is not None
-
-    embs = []
-    with torch.no_grad():
-        for frame_bgr, box in samples:
+    embs: list[np.ndarray] = []
+    for idx, (frame_bgr, box) in enumerate(samples):
+        pts5 = (
+            landmarks_5pts[idx]
+            if landmarks_5pts is not None and idx < len(landmarks_5pts)
+            else None
+        )
+        if pts5 is not None and pts5.shape == (5, 2):
+            face112 = align_face_5pts_112(frame_bgr, pts5)
+        else:
             x1, y1, x2, y2 = box
             crop = frame_bgr[y1:y2, x1:x2]
             if crop.size == 0:
                 continue
-            rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
-            resized = cv2.resize(rgb, (160, 160), interpolation=cv2.INTER_LINEAR)
-            arr = (resized.astype(np.float32) / 255.0 - 0.5) * 2.0
-            t = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0).to(device)
-            emb = F.normalize(model(t), dim=1)
-            embs.append(emb)
+            face112 = cv2.resize(crop, (112, 112), interpolation=cv2.INTER_LINEAR)
+        inp = np.transpose(face112.astype(np.float32), (2, 0, 1))[None, ...]
+        vec = sess.run(None, {in_name: inp})[0].reshape(-1).astype(np.float32)
+        norm = float(np.linalg.norm(vec))
+        if norm < 1e-8:
+            continue
+        embs.append(vec / norm)
 
     if len(embs) < 2:
         raise ValueError("Không đủ khuôn mặt hợp lệ để đối chiếu.")
     ref = embs[0]
-    sims = [float(F.cosine_similarity(ref, e).item()) for e in embs[1:]]
+    sims = [float(np.dot(ref, e)) for e in embs[1:]]
     return float(min(sims))
 
 
@@ -852,6 +898,7 @@ class DefendEngine:
             luma_list: list[float] = []
             sharpness_list: list[float] = []
             key_samples: list[tuple[np.ndarray, tuple[int, int, int, int]]] = []
+            key_landmarks: list[np.ndarray | None] = []
             multi_face_frames = 0
             total_frames = 0
 
@@ -895,6 +942,20 @@ class DefendEngine:
                                 sharpness_list.append(compute_sharpness_laplacian(roi))
                             if frame_idx % 10 == 0 and len(key_samples) < 24:
                                 key_samples.append((frame.copy(), (x1, y1, x2, y2)))
+                                le = [
+                                    (lm[33].x + lm[133].x) * 0.5 * w_img,
+                                    (lm[33].y + lm[133].y) * 0.5 * h_img,
+                                ]
+                                re = [
+                                    (lm[362].x + lm[263].x) * 0.5 * w_img,
+                                    (lm[362].y + lm[263].y) * 0.5 * h_img,
+                                ]
+                                nose = [lm[1].x * w_img, lm[1].y * h_img]
+                                lmc = [lm[61].x * w_img, lm[61].y * h_img]
+                                rmc = [lm[291].x * w_img, lm[291].y * h_img]
+                                key_landmarks.append(
+                                    np.array([le, re, nose, lmc, rmc], dtype=np.float32)
+                                )
 
                             # Mouth aspect ratio
                             mw = abs(lm[291].x - lm[61].x) + 1e-6
@@ -1084,11 +1145,18 @@ class DefendEngine:
                 layer_results["challenge"] = LayerResult("pass", "Không yêu cầu thao tác xoay mặt / chớp mắt.")
 
             # ---------------------------------------------------------------
-            # Layer 5: Identity Consistency across video (FaceNet embeddings)
+            # Layer 5: Identity Consistency across video (SFace ONNX, Apache 2.0, 5-pt aligned)
             # ---------------------------------------------------------------
             identity_min_sim: float | None = None
             try:
-                min_sim = compute_identity_consistency(_pick_samples(4))
+                if len(key_samples) <= 4:
+                    id_samples = key_samples
+                    id_lms = key_landmarks
+                else:
+                    id_idxs = np.linspace(0, len(key_samples) - 1, 4, dtype=int)
+                    id_samples = [key_samples[i] for i in id_idxs]
+                    id_lms = [key_landmarks[i] for i in id_idxs]
+                min_sim = compute_identity_consistency(id_samples, id_lms)
                 identity_min_sim = min_sim
                 if min_sim < _TH_IDENTITY_COS_MIN:
                     layer_results["identity"] = LayerResult("fail", "Phát hiện khuôn mặt thay đổi trong quá trình quay.")
