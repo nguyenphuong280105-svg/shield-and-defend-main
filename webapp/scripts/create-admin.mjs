@@ -20,9 +20,9 @@ const email = (args.email || "").trim().toLowerCase();
 const password = args.password || "";
 const displayName = (args.name || "Quản trị viên").trim();
 
-if (!email || !email.includes("@")) {
+if (!email || email.length < 2) {
   console.error(
-    "Cách dùng: node webapp/scripts/create-admin.mjs --email admin@domain.com --password <mat_khau>=6+_ky_tu [--name \"Ten\"]"
+    "Cách dùng: node webapp/scripts/create-admin.mjs --email admin --password <mat_khau>=6+_ky_tu [--name \"Ten\"]"
   );
   process.exit(1);
 }

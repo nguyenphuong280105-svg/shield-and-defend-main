@@ -3,7 +3,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
-  ChevronDown,
   KeyRound,
   LogIn,
   LogOut,
@@ -52,14 +51,11 @@ export function MeMenu() {
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         aria-haspopup="menu"
-        aria-label="Menu tài khoản Tôi"
-        className="inline-flex h-9 sm:h-10 items-center gap-1.5 border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 sm:px-3 text-[12.5px] sm:text-[13px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-sunken)] whitespace-nowrap"
+        aria-label={user ? `Tài khoản: ${user.displayName}` : "Menu tài khoản"}
+        title={user ? user.displayName : "Tài khoản"}
+        className="inline-flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center border border-[var(--border-strong)] bg-[var(--surface-elevated)] text-[var(--text-primary)] hover:bg-[var(--surface-sunken)]"
       >
         <User className="h-4 w-4 text-[var(--primary-accent)] shrink-0" aria-hidden="true" />
-        <span className="max-w-[84px] sm:max-w-[130px] truncate">
-          {user ? user.displayName : "Tôi"}
-        </span>
-        <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
       </button>
 
       {open && (

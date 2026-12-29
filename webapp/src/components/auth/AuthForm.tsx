@@ -182,15 +182,15 @@ export function AuthForm({
               htmlFor="auth-email"
               className="mb-1 block text-[13px] font-semibold text-[var(--text-secondary)]"
             >
-              Email
+              {mode === "login" ? "Email hoặc tên đăng nhập" : "Email"}
             </label>
             <input
               id="auth-email"
-              type="email"
+              type={mode === "login" ? "text" : "email"}
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="ban@example.com"
+              placeholder={mode === "login" ? "admin hoặc ban@example.com" : "ban@example.com"}
               className="w-full border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-3.5 py-2.5 text-[14px] text-[var(--text-primary)]"
             />
           </div>

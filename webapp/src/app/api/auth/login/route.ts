@@ -8,7 +8,7 @@ import {
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 const loginSchema = z.object({
-  email: z.string().trim().email("Email không hợp lệ."),
+  email: z.string().trim().min(2, "Vui lòng nhập email hoặc tên đăng nhập.").max(128),
   password: z.string().min(1, "Vui lòng nhập mật khẩu."),
 });
 
