@@ -146,3 +146,55 @@
    $env:PYTHONPATH="backend"; python backend\scripts\evaluate.py
    npm --prefix webapp test
    ```
+
+---
+
+## 6. Kết quả đo & cải thiện AI lõi (29/12/2026)
+
+### 6.1. Dữ liệu log thật thu thập (`backend/.dev_logs/ekyc_scores.jsonl`)
+> **CẢNH BÁO CỠ MẪU NHỎ**: Hiện chỉ có **`n = 1` mẫu thật** (nhãn `real`), và **`0` mẫu** cho `phone_photo`, `printed_photo`, `replay_video`, `face_swap`. Cỡ mẫu này **không đủ để kết luận thống kê** hay chọn ngưỡng hiệu chuẩn.
+
+| Nhãn (`dev_label`) | Số mẫu (`n`) | Đạt | Không đạt | Cần kiểm tra lại | Thời gian TB | Ghi chú trung thực |
+|---|---:|---:|---:|---:|---:|---|
+| `real` | **`1`** | `0` | `1` | `0` | `5,499 ms` | `quality=pass` (sáng `97.19`, nét `49.52`), `anti_spoof=pass` (`live=0.9993`), `challenge=pass` (quay đầu + chớp mắt), `identity=pass` (`min_cos=0.6625`), `rppg=pass` (`CHROM`, `63.7 BPM`, `SNR=1.63 dB`), **`lip_sync=fail`** (`av_sync_score=0.0`, `spoken_digits_match=false`) → từ chối sai (`BPCER = 100.0%` trên `n=1`). |
+| `phone_photo` | `0` | — | — | — | — | Chưa thu thập mẫu thật. |
+| `printed_photo` | `0` | — | — | — | — | Chưa thu thập mẫu thật. |
+| `replay_video` | `0` | — | — | — | — | Chưa thu thập mẫu thật. |
+| `face_swap` | `0` | — | — | — | — | Chưa thu thập mẫu thật. |
+
+### 6.2. Cải thiện lớp chống ảnh in / phát lại (`MiniFASNetV2` đa tỷ lệ crop)
+- **Thay đổi trong `backend/app/defend_engine.py`** (giữ nguyên ngưỡng nội bộ, không chỉnh ngưỡng để qua test):
+  - Chạy `MiniFASNetV2` trên **3 tỷ lệ crop (`1.0×`, `1.5×`, `2.7×`)** và lấy **`min(live)`** qua các tỷ lệ.
+  - Ghi thêm tín hiệu phụ: độ lóa phản chiếu (`glare_ratio`) và số cạnh viền thẳng quanh mặt (`bezel_lines_mean`).
+- **So sánh Trước (`2.7×` đơn) và Sau (`min(1.0×, 1.5×, 2.7×)`) trên `portrait_test.png` + biến thể 2D** (`backend/scripts/eval_improvements.py`):
+
+| Mẫu | `1.0×` (live) | `1.5×` (live) | `2.7×` (live, Trước) | **`MIN` đa tỷ lệ (Sau)** | `glare_ratio` | `bezel_lines` | Kết quả |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `clean` | `0.9993` | `0.9998` | `1.0000` | **`0.9993`** | `0.0000` | `0` | Đúng (giữ được ảnh gốc) |
+| `replay_2d` (sọc moiré + lóa) | **`0.0768`** | `0.9649` | `0.9990` | **`0.0768`** | `0.0169` | `150` | **Cải thiện rõ** (bắt được ở `1.0×`) |
+| `bezel_phone_2d` (viền điện thoại) | `1.0000` | `0.9573` | **`0.0736`** | **`0.0736`** | `0.0000` | `10` | **Cải thiện rõ** (bắt được ở `2.7×`) |
+| `blank` (trắng phẳng) | `0.1863` | `0.1863` | `0.1863` | `0.1863` | `0.0000` | `0` | Bắt được |
+| `printed_2d` (làm mờ/bạc màu 2D) | `0.9996` | `0.9999` | `1.0000` | **`0.9996`** | `0.0000` | `0` | **Vẫn thất bại** — biến thể 2D thiếu quang học giấy thật |
+| `dark` (giảm sáng) | `0.9799` | `0.9773` | `0.9951` | `0.9773` | `0.0000` | `0` | **Vẫn cao** (cần dựa vào Lớp 1 kiểm tra độ sáng) |
+
+### 6.3. Shield — đo SSIM vùng mặt vs toàn ảnh & đánh đổi mặt nạ elip (`PGD-10`)
+- Đã đo riêng **SSIM trên vùng mặt (`face_SSIM`)** bên cạnh SSIM toàn ảnh (`full_SSIM`). Với mặt nạ chữ nhật cũ ở `ε=0.030`, `full_SSIM=0.9443` nhưng `face_SSIM` chỉ là **`0.8431`** (`max_diff=8/255`) — điều này giải thích vì sao ảnh chân dung cắt sát mặt hoặc kích thước nhỏ có SSIM thấp hơn nhiều (như con số `0.743` trước đây trên mẫu khác).
+- Đã đổi sang **mặt nạ hình elip làm mượt biên (smoothstep)** trong `backend/app/shield_engine.py` để giữ nguyên hoàn toàn 4 góc nền/tóc ngoài khung mặt.
+
+| $\varepsilon$ | Full PSNR (Trước → Sau) | Full SSIM (Trước → Sau) | **Face SSIM (Trước → Sau)** | Đánh lừa gốc (Trước → Sau) | Đánh lừa JPEG Q=85 (Trước → Sau) | `cos_resize` 50% (Sau) |
+|---:|---:|---:|---:|---:|---:|---:|
+| `0.008` | `49.85 → 53.21 dB` | `0.9944 → 0.9975` | `0.9842 → 0.9928` | `7.50% → 11.82%` | `4.18% → 7.33%` | `0.9763` |
+| `0.010` | `47.51 → 51.29 dB` | `0.9907 → 0.9962` | `0.9739 → 0.9892` | `21.32% → 18.01%` | `12.90% → 11.33%` | `0.9646` |
+| `0.015` | `44.52 → 48.00 dB` | `0.9819 → 0.9920` | `0.9491 → 0.9774` | `39.72% → 35.69%` | `25.94% → 24.65%` | `0.9405` |
+| `0.020` | `42.41 → 45.85 dB` | `0.9715 → 0.9872` | `0.9197 → 0.9638` | `44.00% → 38.32%` | `29.70% → 27.14%` | `0.9386` |
+| `0.030` | `38.99 → 42.53 dB` | `0.9443 → 0.9751` | **`0.8431 → 0.9299`** | `61.22% → 54.52%` | `47.29% → 40.77%` | `0.8950` |
+
+- **Đánh đổi trung thực**:
+  - Giảm $\varepsilon$ hoặc dùng mặt nạ elip giúp **ẩn nhiễu tốt hơn rõ rệt** (`face_SSIM` ở `ε=0.030` tăng từ `0.8431` lên `0.9299`; `full_PSNR` tăng `+3.5 dB`).
+  - Bù lại, **tỷ lệ đánh lừa chéo giảm nhẹ** (`61.22% → 54.52%` trước nén, `47.29% → 40.77%` sau nén JPEG Q=85). Sau thu nhỏ 50%, nhiễu vẫn suy giảm mạnh (`cos_resize = 0.8950–0.9763`).
+
+### 6.4. Tóm tắt rủi ro giấy phép khi thương mại hoá
+- **KHÔNG được dùng thương mại**: trọng số `InceptionResnetV1(vggface2)`, `InceptionResnetV1(casia-webface)` (dữ liệu nghiên cứu phi thương mại), `DeepfakeBench` (`CC BY-NC 4.0`).
+- **Cần kiểm tra lại trước khi bán**: trọng số tiền huấn luyện `MiniFASNetV2 ONNX`, cấu hình build `FFmpeg`.
+- **Có thể dùng thương mại (theo giấy phép mã nguồn mở)**: `facenet-pytorch` (code MIT), `MediaPipe` (`Apache 2.0`), `faster-whisper` + `Whisper tiny` (`MIT`), `CommunityForensics-ViT-ONNX` (`MIT`, hiện tắt mặc định do chậm trên CPU).
+

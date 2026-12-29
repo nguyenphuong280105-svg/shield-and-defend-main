@@ -245,29 +245,92 @@ def _crop_with_scale(
     return frame_bgr[ny1:ny2, nx1:nx2]
 
 
+def compute_flatness_glare_metrics(
+    frame_bgr: np.ndarray, box: tuple[int, int, int, int]
+) -> dict[str, float]:
+    """Auxiliary physical spoof cues: specular glare ratio & straight bezel edge count."""
+    x1, y1, x2, y2 = box
+    h, w = frame_bgr.shape[:2]
+    crop = frame_bgr[max(0, y1) : min(h, y2), max(0, x1) : min(w, x2)]
+    if crop.size == 0:
+        crop = frame_bgr
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    glare_mask = (hsv[:, :, 2] >= 245) & (hsv[:, :, 1] <= 30)
+    glare_ratio = float(np.mean(glare_mask))
+
+    wide = _crop_with_scale(frame_bgr, box, scale=1.9)
+    gray_wide = cv2.cvtColor(wide, cv2.COLOR_BGR2GRAY)
+    edges = cv2.Canny(gray_wide, 60, 160)
+    lines = cv2.HoughLinesP(
+        edges,
+        rho=1,
+        theta=np.pi / 180.0,
+        threshold=max(40, min(gray_wide.shape) // 4),
+        minLineLength=max(40, min(gray_wide.shape) // 3),
+        maxLineGap=10,
+    )
+    bezel_line_count = 0
+    if lines is not None:
+        for ln in lines:
+            _, _, lx2, ly2 = np.asarray(ln).reshape(-1)[:4]
+            lx1, ly1 = np.asarray(ln).reshape(-1)[:2]
+            angle = abs(np.degrees(np.arctan2(ly2 - ly1, lx2 - lx1)))
+            if angle < 8 or angle > 172 or abs(angle - 90) < 8:
+                bezel_line_count += 1
+
+    return {
+        "glare_ratio": glare_ratio,
+        "bezel_line_count": float(bezel_line_count),
+    }
+
+
 def run_minifasnet_scores(
     samples: list[tuple[np.ndarray, tuple[int, int, int, int]]]
 ) -> dict[str, float]:
-    """Run MiniFASNetV2 ONNX on multiple frames. Index 0=print, 1=live, 2=replay."""
+    """Run MiniFASNetV2 ONNX on multiple frames across multiple crop scales (1.0x, 1.5x, 2.7x).
+
+    Index 0=print, 1=live, 2=replay. Uses the minimum mean live score across scales
+    so both tight-crop moiré/glare attacks and wide-crop phone-bezel replays are caught.
+    """
     sess = _get_minifasnet_session()
-    live_probs: list[float] = []
-    print_probs: list[float] = []
-    replay_probs: list[float] = []
+    scales = (1.0, 1.5, 2.7)
+    scale_live: dict[float, list[float]] = {sc: [] for sc in scales}
+    scale_print: dict[float, list[float]] = {sc: [] for sc in scales}
+    scale_replay: dict[float, list[float]] = {sc: [] for sc in scales}
+    glare_vals: list[float] = []
+    bezel_vals: list[float] = []
+
     for frame_bgr, box in samples:
-        crop = _crop_with_scale(frame_bgr, box, scale=2.7)
-        resized = cv2.resize(crop, (80, 80)).astype(np.float32)
-        inp = np.transpose(resized, (2, 0, 1))[None, ...]
-        logits = sess.run(None, {"input": inp})[0][0]
-        exp = np.exp(logits - np.max(logits))
-        probs = exp / (np.sum(exp) + 1e-12)
-        print_probs.append(float(probs[0]))
-        live_probs.append(float(probs[1]))
-        replay_probs.append(float(probs[2]))
+        for sc in scales:
+            crop = _crop_with_scale(frame_bgr, box, scale=sc)
+            resized = cv2.resize(crop, (80, 80)).astype(np.float32)
+            inp = np.transpose(resized, (2, 0, 1))[None, ...]
+            logits = sess.run(None, {"input": inp})[0][0]
+            exp = np.exp(logits - np.max(logits))
+            probs = exp / (np.sum(exp) + 1e-12)
+            scale_print[sc].append(float(probs[0]))
+            scale_live[sc].append(float(probs[1]))
+            scale_replay[sc].append(float(probs[2]))
+
+        aux = compute_flatness_glare_metrics(frame_bgr, box)
+        glare_vals.append(aux["glare_ratio"])
+        bezel_vals.append(aux["bezel_line_count"])
+
+    live_means = {sc: float(np.mean(scale_live[sc])) for sc in scales}
+    print_means = {sc: float(np.mean(scale_print[sc])) for sc in scales}
+    replay_means = {sc: float(np.mean(scale_replay[sc])) for sc in scales}
 
     return {
-        "live_mean": float(np.mean(live_probs)),
-        "print_mean": float(np.mean(print_probs)),
-        "replay_mean": float(np.mean(replay_probs)),
+        # Keep key name `live_mean` as the conservative minimum across scales
+        # so existing callers & summary scripts remain compatible without changing thresholds.
+        "live_mean": min(live_means.values()),
+        "print_mean": max(print_means.values()),
+        "replay_mean": max(replay_means.values()),
+        "live_1_0x": live_means[1.0],
+        "live_1_5x": live_means[1.5],
+        "live_2_7x": live_means[2.7],
+        "glare_ratio": float(np.mean(glare_vals)) if glare_vals else 0.0,
+        "bezel_lines_mean": float(np.mean(bezel_vals)) if bezel_vals else 0.0,
     }
 
 

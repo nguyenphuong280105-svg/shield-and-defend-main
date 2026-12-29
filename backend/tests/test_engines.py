@@ -35,7 +35,9 @@ def _request(method: str, url: str, **kwargs) -> httpx.Response:
 def test_health_endpoint():
     res = _request("GET", "/health")
     assert res.status_code == 200
-    assert res.json() == {"status": "ok"}
+    body = res.json()
+    assert body["status"] == "ok"
+    assert isinstance(body["dev_log_enabled"], bool)
 
 
 def test_rppg_pos_and_chrom_detects_synthetic_72bpm_pulse():

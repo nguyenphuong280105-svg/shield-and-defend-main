@@ -191,15 +191,15 @@ class ShieldEngine:
     def _build_feather_mask(
         height: int, width: int, device: torch.device
     ) -> torch.Tensor:
-        border = max(4, min(16, min(height, width) // 10))
-        y = torch.ones(height, device=device)
-        x = torch.ones(width, device=device)
-        ramp = torch.linspace(0.0, 1.0, border, device=device)
-        y[:border] = ramp
-        y[-border:] = ramp.flip(0)
-        x[:border] = ramp
-        x[-border:] = ramp.flip(0)
-        return (y[:, None] * x[None, :]).unsqueeze(0).unsqueeze(0)
+        """Soft elliptical face mask so perturbation stays inside the face oval
+        and leaves rectangular background/hair corners completely untouched."""
+        yy = torch.linspace(-1.0, 1.0, height, device=device)[:, None]
+        xx = torch.linspace(-1.0, 1.0, width, device=device)[None, :]
+        r = torch.sqrt((xx / 0.86) ** 2 + (yy / 0.90) ** 2)
+        # 1.0 inside r<=0.72, smoothly ramping down to 0.0 at r>=1.0
+        mask = torch.clamp((1.0 - r) / (1.0 - 0.72), 0.0, 1.0)
+        mask = mask * mask * (3.0 - 2.0 * mask)  # smoothstep
+        return mask.unsqueeze(0).unsqueeze(0)
 
     def protect(
         self,
