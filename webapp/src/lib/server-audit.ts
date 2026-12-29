@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { getDb, getDbDataDir, withTransaction } from "./db";
 import type {
   AuditLogItem,
   AuditLogType,
@@ -11,19 +12,25 @@ import type {
 
 const GENESIS_HASH = `0x${"0".repeat(64)}`;
 
-function getDataDir(): string {
-  return (
-    process.env.AUDIT_DATA_DIR ||
-    path.join(process.cwd(), ".data")
-  );
-}
-
-function getAuditFilePath(): string {
-  return path.join(getDataDir(), "audit-chain.json");
+interface AuditRow {
+  seq: number;
+  id: string;
+  owner_id: string | null;
+  type: AuditLogType;
+  status: AuditStatus;
+  timestamp: string;
+  hash_id: string;
+  prev_hash: string;
+  payload_json: string;
+  title: string;
+  subtitle: string;
+  is_simulated: number;
+  verification_json: string | null;
+  shield_json: string | null;
 }
 
 function getTempUploadsDir(): string {
-  return path.join(getDataDir(), "uploads");
+  return path.join(getDbDataDir(), "uploads");
 }
 
 function computeEntryHash(input: {
@@ -38,24 +45,27 @@ function computeEntryHash(input: {
   return `0x${crypto.createHash("sha256").update(raw).digest("hex")}`;
 }
 
-function readChainFromDisk(): AuditLogItem[] {
-  const filePath = getAuditFilePath();
-  if (!fs.existsSync(filePath)) {
-    return [];
-  }
-  try {
-    const raw = fs.readFileSync(filePath, "utf8");
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as AuditLogItem[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeChainToDisk(items: AuditLogItem[]): void {
-  const dir = getDataDir();
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(getAuditFilePath(), JSON.stringify(items, null, 2), "utf8");
+function rowToItem(r: AuditRow): AuditLogItem {
+  return {
+    id: r.id,
+    seq: r.seq,
+    ownerId: r.owner_id,
+    type: r.type,
+    status: r.status,
+    timestamp: r.timestamp,
+    hashId: r.hash_id,
+    prevHash: r.prev_hash,
+    payloadJson: r.payload_json,
+    title: r.title,
+    subtitle: r.subtitle,
+    isSimulated: Boolean(r.is_simulated),
+    verification: r.verification_json
+      ? (JSON.parse(r.verification_json) as VerificationResult)
+      : undefined,
+    shield: r.shield_json
+      ? (JSON.parse(r.shield_json) as ShieldResult)
+      : undefined,
+  };
 }
 
 export function appendServerAudit(params: {
@@ -69,12 +79,7 @@ export function appendServerAudit(params: {
   shield?: ShieldResult;
   isSimulated?: boolean;
 }): AuditLogItem {
-  const chain = readChainFromDisk();
-  const latest = chain[0];
-  const seq = latest ? (latest.seq ?? chain.length) + 1 : 1;
-  const prevHash = latest ? latest.hashId : GENESIS_HASH;
   const timestamp = params.timestamp || new Date().toISOString();
-
   const payloadForHash = params.verification
     ? {
         verdict: params.verification.verdict,
@@ -96,51 +101,90 @@ export function appendServerAudit(params: {
     : { title: params.title, isSimulated: Boolean(params.isSimulated) };
 
   const payloadJson = JSON.stringify(payloadForHash);
-  const hashId = computeEntryHash({
-    seq,
-    prevHash,
-    type: params.type,
-    status: params.status,
-    timestamp,
-    payloadJson,
-  });
 
-  const entry: AuditLogItem = {
-    id: hashId,
-    seq,
-    ownerId: params.ownerId ?? null,
-    type: params.type,
-    status: params.status,
-    timestamp,
-    hashId,
-    prevHash,
-    payloadJson,
-    title: params.title,
-    subtitle: params.subtitle,
-    isSimulated: Boolean(params.isSimulated),
-    verification: params.verification
+  return withTransaction((db) => {
+    const latest = db
+      .prepare("SELECT seq, hash_id FROM audit_chain ORDER BY seq DESC LIMIT 1")
+      .get() as { seq: number; hash_id: string } | undefined;
+
+    const seq = latest ? latest.seq + 1 : 1;
+    const prevHash = latest ? latest.hash_id : GENESIS_HASH;
+    const hashId = computeEntryHash({
+      seq,
+      prevHash,
+      type: params.type,
+      status: params.status,
+      timestamp,
+      payloadJson,
+    });
+
+    const verification = params.verification
       ? { ...params.verification, hashId }
-      : undefined,
-    shield: params.shield ? { ...params.shield, hashId } : undefined,
-  };
+      : undefined;
+    const shield = params.shield ? { ...params.shield, hashId } : undefined;
 
-  const next = [entry, ...chain].slice(0, 500);
-  writeChainToDisk(next);
-  return entry;
+    db.prepare(
+      `INSERT INTO audit_chain
+       (seq, id, owner_id, type, status, timestamp, hash_id, prev_hash, payload_json, title, subtitle, is_simulated, verification_json, shield_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      seq,
+      hashId,
+      params.ownerId ?? null,
+      params.type,
+      params.status,
+      timestamp,
+      hashId,
+      prevHash,
+      payloadJson,
+      params.title,
+      params.subtitle,
+      params.isSimulated ? 1 : 0,
+      verification ? JSON.stringify(verification) : null,
+      shield ? JSON.stringify(shield) : null
+    );
+
+    return {
+      id: hashId,
+      seq,
+      ownerId: params.ownerId ?? null,
+      type: params.type,
+      status: params.status,
+      timestamp,
+      hashId,
+      prevHash,
+      payloadJson,
+      title: params.title,
+      subtitle: params.subtitle,
+      isSimulated: Boolean(params.isSimulated),
+      verification,
+      shield,
+    };
+  });
 }
 
 export function listServerAudit(
   typeFilter?: AuditLogType | null,
   ownerFilter?: { userId: string; role: string } | null
 ): AuditLogItem[] {
-  const chain = readChainFromDisk();
-  return chain.filter((item) => {
-    if (typeFilter && item.type !== typeFilter) return false;
-    if (ownerFilter && ownerFilter.role !== "admin") {
-      return item.ownerId === ownerFilter.userId;
-    }
-    return true;
-  });
+  const db = getDb();
+  const clauses: string[] = [];
+  const params: Array<string> = [];
+
+  if (typeFilter) {
+    clauses.push("type = ?");
+    params.push(typeFilter);
+  }
+  if (ownerFilter && ownerFilter.role !== "admin") {
+    clauses.push("owner_id = ?");
+    params.push(ownerFilter.userId);
+  }
+
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  const rows = db
+    .prepare(`SELECT * FROM audit_chain ${where} ORDER BY seq DESC LIMIT 500`)
+    .all(...params) as unknown as AuditRow[];
+  return rows.map(rowToItem);
 }
 
 export interface ChainVerifyReport {
@@ -153,10 +197,13 @@ export interface ChainVerifyReport {
 }
 
 export function verifyServerAuditChain(): ChainVerifyReport {
-  const chainDesc = readChainFromDisk();
+  const db = getDb();
+  const chronological = db
+    .prepare("SELECT * FROM audit_chain ORDER BY seq ASC")
+    .all() as unknown as AuditRow[];
   const checkedAt = new Date().toISOString();
 
-  if (chainDesc.length === 0) {
+  if (chronological.length === 0) {
     return {
       valid: true,
       totalEntries: 0,
@@ -165,51 +212,47 @@ export function verifyServerAuditChain(): ChainVerifyReport {
     };
   }
 
-  // Verify from oldest (genesis) to newest
-  const chronological = [...chainDesc].reverse();
   let expectedPrev = GENESIS_HASH;
-
   for (let i = 0; i < chronological.length; i += 1) {
     const item = chronological[i];
-    const seq = item.seq ?? i + 1;
-    if (item.prevHash !== expectedPrev) {
+    if (item.prev_hash !== expectedPrev) {
       return {
         valid: false,
         totalEntries: chronological.length,
-        latestHash: chainDesc[0]?.hashId ?? null,
-        brokenAtSeq: seq,
-        reason: `Sai lệch prev_hash tại bản ghi #${seq}.`,
+        latestHash: chronological[chronological.length - 1]?.hash_id ?? null,
+        brokenAtSeq: item.seq,
+        reason: `Sai lệch prev_hash tại bản ghi #${item.seq}.`,
         checkedAt,
       };
     }
 
     const recomputed = computeEntryHash({
-      seq,
-      prevHash: item.prevHash,
+      seq: item.seq,
+      prevHash: item.prev_hash,
       type: item.type,
       status: item.status,
       timestamp: item.timestamp,
-      payloadJson: item.payloadJson ?? "{}",
+      payloadJson: item.payload_json ?? "{}",
     });
 
-    if (recomputed !== item.hashId) {
+    if (recomputed !== item.hash_id) {
       return {
         valid: false,
         totalEntries: chronological.length,
-        latestHash: chainDesc[0]?.hashId ?? null,
-        brokenAtSeq: seq,
-        reason: `Hash không khớp tại bản ghi #${seq} (dữ liệu có thể đã bị sửa).`,
+        latestHash: chronological[chronological.length - 1]?.hash_id ?? null,
+        brokenAtSeq: item.seq,
+        reason: `Hash không khớp tại bản ghi #${item.seq} (dữ liệu có thể đã bị sửa).`,
         checkedAt,
       };
     }
 
-    expectedPrev = item.hashId;
+    expectedPrev = item.hash_id;
   }
 
   return {
     valid: true,
     totalEntries: chronological.length,
-    latestHash: chainDesc[0]?.hashId ?? null,
+    latestHash: chronological[chronological.length - 1]?.hash_id ?? null,
     checkedAt,
   };
 }

@@ -1,0 +1,57 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ds-ai-backend
+    restart: unless-stopped
+    environment:
+      EKYC_DEV_LOG: "${EKYC_DEV_LOG:-false}"
+      ENABLE_DEEPFAKE_DETECTOR: "${ENABLE_DEEPFAKE_DETECTOR:-false}"
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  webapp:
+    build:
+      context: ./webapp
+      dockerfile: Dockerfile
+    container_name: ds-webapp
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      AUTH_SESSION_SECRET: "${AUTH_SESSION_SECRET:?Set AUTH_SESSION_SECRET in .env}"
+      FASTAPI_BASE_URL: "http://backend:8000"
+      AUDIT_DATA_DIR: "/data"
+      SQLITE_DB_PATH: "/data/defend_shield.db"
+      EKYC_DEV_LOG: "${EKYC_DEV_LOG:-false}"
+    volumes:
+      - ds_data:/data
+    ports:
+      - "3010:3010"
+
+  # Optional PostgreSQL service for future multi-instance scaling (enable with: docker compose --profile postgres up)
+  postgres:
+    image: postgres:16-alpine
+    container_name: ds-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: defend_shield
+      POSTGRES_USER: ds_user
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-change-me-in-env}"
+    volumes:
+      - ds_pg:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+
+volumes:
+  ds_data:
+  ds_pg:

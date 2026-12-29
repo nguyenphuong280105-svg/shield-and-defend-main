@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import fs from "fs";
 import path from "path";
+import { getDb, getDbDataDir } from "./db";
 import type { AuthUser, UserRole } from "./types";
 
 export const SESSION_COOKIE_NAME = "ds_session";
@@ -15,17 +16,18 @@ interface FailedLoginBucket {
 
 const failedLoginBuckets = new Map<string, FailedLoginBucket>();
 
-interface StoredUser extends AuthUser {
-  passwordHash: string;
-  locked?: boolean;
+interface UserRow {
+  id: string;
+  email: string;
+  display_name: string;
+  role: UserRole;
+  locked: number;
+  password_hash: string;
+  created_at: string;
 }
 
 export function getDataDir(): string {
-  return process.env.AUDIT_DATA_DIR || path.join(process.cwd(), ".data");
-}
-
-function getUsersFilePath(): string {
-  return path.join(getDataDir(), "users.json");
+  return getDbDataDir();
 }
 
 function getSessionSecret(): string {
@@ -45,22 +47,6 @@ function getSessionSecret(): string {
   return generated;
 }
 
-function readUsers(): StoredUser[] {
-  const filePath = getUsersFilePath();
-  if (!fs.existsSync(filePath)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    return Array.isArray(parsed) ? (parsed as StoredUser[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeUsers(users: StoredUser[]): void {
-  fs.mkdirSync(getDataDir(), { recursive: true });
-  fs.writeFileSync(getUsersFilePath(), JSON.stringify(users, null, 2), "utf8");
-}
-
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
   const derived = crypto.scryptSync(password, salt, 64).toString("hex");
@@ -76,14 +62,14 @@ export function verifyPassword(password: string, stored: string): boolean {
   return crypto.timingSafeEqual(derived, expected);
 }
 
-function toPublicUser(u: StoredUser): AuthUser {
+function toPublicUser(u: UserRow): AuthUser {
   return {
     id: u.id,
     email: u.email,
-    displayName: u.displayName,
+    displayName: u.display_name,
     role: u.role,
     locked: Boolean(u.locked),
-    createdAt: u.createdAt,
+    createdAt: u.created_at,
   };
 }
 
@@ -97,33 +83,37 @@ export function registerUser(params: {
   displayName: string;
 }): { ok: true; user: AuthUser } | { ok: false; error: string } {
   const email = params.email.trim().toLowerCase();
-  const displayName = params.displayName.trim();
-  const users = readUsers();
-
-  if (users.some((u) => u.email === email)) {
-    // Do not reveal whether the email already exists
-    return {
-      ok: false,
-      error:
-        "Không thể hoàn tất đăng ký với thông tin này. Nếu bạn đã có tài khoản, hãy đăng nhập hoặc dùng Quên mật khẩu.",
-    };
-  }
+  const displayName = params.displayName.trim() || email.split("@")[0] || "Khách";
+  const db = getDb();
 
   // Registration ALWAYS creates a guest/member ("user") account; admin must be created via server CLI
   const role: UserRole = "user";
-  const newUser: StoredUser = {
-    id: crypto.randomUUID(),
-    email,
-    displayName: displayName || email.split("@")[0] || "Khách",
-    role,
-    locked: false,
-    createdAt: new Date().toISOString(),
-    passwordHash: hashPassword(params.password),
-  };
+  const id = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  const passwordHash = hashPassword(params.password);
 
-  users.push(newUser);
-  writeUsers(users);
-  return { ok: true, user: toPublicUser(newUser) };
+  try {
+    db.prepare(
+      `INSERT INTO users (id, email, display_name, role, locked, password_hash, created_at)
+       VALUES (?, ?, ?, ?, 0, ?, ?)`
+    ).run(id, email, displayName, role, passwordHash, createdAt);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes("UNIQUE")) {
+      // Do not reveal whether the email already exists
+      return {
+        ok: false,
+        error:
+          "Không thể hoàn tất đăng ký với thông tin này. Nếu bạn đã có tài khoản, hãy đăng nhập hoặc dùng Quên mật khẩu.",
+      };
+    }
+    throw err;
+  }
+
+  return {
+    ok: true,
+    user: { id, email, displayName, role, locked: false, createdAt },
+  };
 }
 
 export function authenticateUser(params: {
@@ -144,9 +134,12 @@ export function authenticateUser(params: {
     };
   }
 
-  const users = readUsers();
-  const found = users.find((u) => u.email === email);
-  if (!found || !verifyPassword(params.password, found.passwordHash)) {
+  const db = getDb();
+  const found = db
+    .prepare("SELECT * FROM users WHERE email = ?")
+    .get(email) as UserRow | undefined;
+
+  if (!found || !verifyPassword(params.password, found.password_hash)) {
     const prevCount = bucket && bucket.lockedUntil <= now ? bucket.count : 0;
     const nextCount = prevCount + 1;
     if (nextCount >= MAX_FAILED_ATTEMPTS) {
@@ -186,16 +179,20 @@ export function changeUserPassword(params: {
   currentPassword: string;
   newPassword: string;
 }): { ok: true } | { ok: false; error: string } {
-  const users = readUsers();
-  const idx = users.findIndex((u) => u.id === params.userId);
-  if (idx === -1) {
+  const db = getDb();
+  const found = db
+    .prepare("SELECT * FROM users WHERE id = ?")
+    .get(params.userId) as UserRow | undefined;
+  if (!found) {
     return { ok: false, error: "Không tìm thấy tài khoản." };
   }
-  if (!verifyPassword(params.currentPassword, users[idx].passwordHash)) {
+  if (!verifyPassword(params.currentPassword, found.password_hash)) {
     return { ok: false, error: "Mật khẩu hiện tại không chính xác." };
   }
-  users[idx].passwordHash = hashPassword(params.newPassword);
-  writeUsers(users);
+  db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(
+    hashPassword(params.newPassword),
+    params.userId
+  );
   return { ok: true };
 }
 
@@ -239,8 +236,10 @@ export function verifySessionToken(token: string | undefined): AuthUser | null {
     if (!decoded.sub || !decoded.exp || decoded.exp < Date.now()) {
       return null;
     }
-    const users = readUsers();
-    const found = users.find((u) => u.id === decoded.sub);
+    const db = getDb();
+    const found = db
+      .prepare("SELECT * FROM users WHERE id = ?")
+      .get(decoded.sub) as UserRow | undefined;
     if (!found || found.locked) return null;
     return toPublicUser(found);
   } catch {
@@ -249,32 +248,40 @@ export function verifySessionToken(token: string | undefined): AuthUser | null {
 }
 
 export function listAllUsers(): AuthUser[] {
-  return readUsers().map(toPublicUser);
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM users ORDER BY created_at ASC")
+    .all() as unknown as UserRow[];
+  return rows.map(toPublicUser);
 }
 
 export function updateUserAdmin(
   targetUserId: string,
   updates: { role?: UserRole; locked?: boolean }
 ): { ok: true; user: AuthUser } | { ok: false; error: string } {
-  const users = readUsers();
-  const idx = users.findIndex((u) => u.id === targetUserId);
-  if (idx === -1) {
+  const db = getDb();
+  const found = db
+    .prepare("SELECT * FROM users WHERE id = ?")
+    .get(targetUserId) as UserRow | undefined;
+  if (!found) {
     return { ok: false, error: "Không tìm thấy người dùng." };
   }
-  if (updates.role !== undefined) {
-    users[idx].role = updates.role;
-  }
-  if (updates.locked !== undefined) {
-    users[idx].locked = updates.locked;
-  }
-  writeUsers(users);
-  return { ok: true, user: toPublicUser(users[idx]) };
+  const nextRole = updates.role !== undefined ? updates.role : found.role;
+  const nextLocked =
+    updates.locked !== undefined ? (updates.locked ? 1 : 0) : found.locked;
+  db.prepare("UPDATE users SET role = ?, locked = ? WHERE id = ?").run(
+    nextRole,
+    nextLocked,
+    targetUserId
+  );
+  const updated = db
+    .prepare("SELECT * FROM users WHERE id = ?")
+    .get(targetUserId) as unknown as UserRow;
+  return { ok: true, user: toPublicUser(updated) };
 }
 
 export function deleteUserAccount(userId: string): boolean {
-  const users = readUsers();
-  const next = users.filter((u) => u.id !== userId);
-  if (next.length === users.length) return false;
-  writeUsers(next);
-  return true;
+  const db = getDb();
+  const info = db.prepare("DELETE FROM users WHERE id = ?").run(userId);
+  return info.changes > 0;
 }

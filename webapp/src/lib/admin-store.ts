@@ -1,7 +1,5 @@
 import crypto from "crypto";
-import fs from "fs";
-import path from "path";
-import { getDataDir } from "./auth";
+import { getDb, withTransaction } from "./db";
 
 const GENESIS_HASH = `0x${"0".repeat(64)}`;
 
@@ -38,29 +36,6 @@ export interface AdminActionRecord {
   createdAt: string;
 }
 
-function getReviewsFilePath(): string {
-  return path.join(getDataDir(), "admin-reviews.json");
-}
-
-function getActionsFilePath(): string {
-  return path.join(getDataDir(), "admin-actions.json");
-}
-
-function readJsonArray<T>(filePath: string): T[] {
-  if (!fs.existsSync(filePath)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeJsonArray<T>(filePath: string, items: T[]): void {
-  fs.mkdirSync(getDataDir(), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(items, null, 2), "utf8");
-}
-
 function computeActionHash(input: {
   seq: number;
   prevHash: string;
@@ -75,13 +50,31 @@ function computeActionHash(input: {
 }
 
 export function listAdminReviews(): AdminReviewRecord[] {
-  return readJsonArray<AdminReviewRecord>(getReviewsFilePath());
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM admin_reviews ORDER BY created_at DESC LIMIT 500")
+    .all() as unknown as Array<{
+    id: string;
+    case_audit_id: string;
+    case_hash_id: string;
+    decision: AdminReviewDecision;
+    note: string;
+    admin_id: string;
+    admin_email: string;
+    created_at: string;
+  }>;
+  return rows.map((r) => ({
+    id: r.id,
+    caseAuditId: r.case_audit_id,
+    caseHashId: r.case_hash_id,
+    decision: r.decision,
+    note: r.note,
+    adminId: r.admin_id,
+    adminEmail: r.admin_email,
+    createdAt: r.created_at,
+  }));
 }
 
-/**
- * Append-only review record for an "INCONCLUSIVE" eKYC case.
- * Never mutates the original machine verdict inside audit-chain.json.
- */
 export function appendAdminReview(params: {
   caseAuditId: string;
   caseHashId: string;
@@ -90,7 +83,7 @@ export function appendAdminReview(params: {
   adminId: string;
   adminEmail: string;
 }): AdminReviewRecord {
-  const existing = listAdminReviews();
+  const db = getDb();
   const record: AdminReviewRecord = {
     id: crypto.randomUUID(),
     caseAuditId: params.caseAuditId,
@@ -101,18 +94,55 @@ export function appendAdminReview(params: {
     adminEmail: params.adminEmail,
     createdAt: new Date().toISOString(),
   };
-  writeJsonArray(getReviewsFilePath(), [record, ...existing]);
+  db.prepare(
+    `INSERT INTO admin_reviews
+     (id, case_audit_id, case_hash_id, decision, note, admin_id, admin_email, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    record.id,
+    record.caseAuditId,
+    record.caseHashId,
+    record.decision,
+    record.note,
+    record.adminId,
+    record.adminEmail,
+    record.createdAt
+  );
   return record;
 }
 
 export function listAdminActions(): AdminActionRecord[] {
-  return readJsonArray<AdminActionRecord>(getActionsFilePath());
+  const db = getDb();
+  const rows = db
+    .prepare("SELECT * FROM admin_actions ORDER BY seq DESC LIMIT 500")
+    .all() as unknown as Array<{
+    seq: number;
+    id: string;
+    prev_hash: string;
+    hash_id: string;
+    action: AdminActionType;
+    admin_id: string;
+    admin_email: string;
+    target_id: string;
+    target_label: string;
+    detail: string;
+    created_at: string;
+  }>;
+  return rows.map((r) => ({
+    id: r.id,
+    seq: r.seq,
+    prevHash: r.prev_hash,
+    hashId: r.hash_id,
+    action: r.action,
+    adminId: r.admin_id,
+    adminEmail: r.admin_email,
+    targetId: r.target_id,
+    targetLabel: r.target_label,
+    detail: r.detail,
+    createdAt: r.created_at,
+  }));
 }
 
-/**
- * Append-only SHA-256 hash-chained log of every admin action.
- * Immutable from web APIs (no edit/delete endpoints exist).
- */
 export function appendAdminAction(params: {
   action: AdminActionType;
   adminId: string;
@@ -121,36 +151,56 @@ export function appendAdminAction(params: {
   targetLabel: string;
   detail: string;
 }): AdminActionRecord {
-  const existing = listAdminActions();
-  const latest = existing[0];
-  const seq = latest ? latest.seq + 1 : 1;
-  const prevHash = latest ? latest.hashId : GENESIS_HASH;
   const createdAt = new Date().toISOString();
-  const hashId = computeActionHash({
-    seq,
-    prevHash,
-    action: params.action,
-    adminId: params.adminId,
-    targetId: params.targetId,
-    detail: params.detail,
-    createdAt,
-  });
+  return withTransaction((db) => {
+    const latest = db
+      .prepare("SELECT seq, hash_id FROM admin_actions ORDER BY seq DESC LIMIT 1")
+      .get() as { seq: number; hash_id: string } | undefined;
 
-  const record: AdminActionRecord = {
-    id: hashId,
-    seq,
-    prevHash,
-    hashId,
-    action: params.action,
-    adminId: params.adminId,
-    adminEmail: params.adminEmail,
-    targetId: params.targetId,
-    targetLabel: params.targetLabel,
-    detail: params.detail,
-    createdAt,
-  };
-  writeJsonArray(getActionsFilePath(), [record, ...existing]);
-  return record;
+    const seq = latest ? latest.seq + 1 : 1;
+    const prevHash = latest ? latest.hash_id : GENESIS_HASH;
+    const hashId = computeActionHash({
+      seq,
+      prevHash,
+      action: params.action,
+      adminId: params.adminId,
+      targetId: params.targetId,
+      detail: params.detail,
+      createdAt,
+    });
+
+    db.prepare(
+      `INSERT INTO admin_actions
+       (seq, id, prev_hash, hash_id, action, admin_id, admin_email, target_id, target_label, detail, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      seq,
+      hashId,
+      prevHash,
+      hashId,
+      params.action,
+      params.adminId,
+      params.adminEmail,
+      params.targetId,
+      params.targetLabel,
+      params.detail,
+      createdAt
+    );
+
+    return {
+      id: hashId,
+      seq,
+      prevHash,
+      hashId,
+      action: params.action,
+      adminId: params.adminId,
+      adminEmail: params.adminEmail,
+      targetId: params.targetId,
+      targetLabel: params.targetLabel,
+      detail: params.detail,
+      createdAt,
+    };
+  });
 }
 
 export function verifyAdminActionChain(): {
@@ -159,15 +209,26 @@ export function verifyAdminActionChain(): {
   brokenAtSeq?: number;
   checkedAt: string;
 } {
-  const desc = listAdminActions();
+  const db = getDb();
+  const chronological = db
+    .prepare("SELECT * FROM admin_actions ORDER BY seq ASC")
+    .all() as unknown as Array<{
+    seq: number;
+    prev_hash: string;
+    hash_id: string;
+    action: AdminActionType;
+    admin_id: string;
+    target_id: string;
+    detail: string;
+    created_at: string;
+  }>;
   const checkedAt = new Date().toISOString();
-  if (desc.length === 0) {
+  if (chronological.length === 0) {
     return { valid: true, totalEntries: 0, checkedAt };
   }
-  const chronological = [...desc].reverse();
   let expectedPrev = GENESIS_HASH;
   for (const item of chronological) {
-    if (item.prevHash !== expectedPrev) {
+    if (item.prev_hash !== expectedPrev) {
       return {
         valid: false,
         totalEntries: chronological.length,
@@ -177,14 +238,14 @@ export function verifyAdminActionChain(): {
     }
     const recomputed = computeActionHash({
       seq: item.seq,
-      prevHash: item.prevHash,
+      prevHash: item.prev_hash,
       action: item.action,
-      adminId: item.adminId,
-      targetId: item.targetId,
+      adminId: item.admin_id,
+      targetId: item.target_id,
       detail: item.detail,
-      createdAt: item.createdAt,
+      createdAt: item.created_at,
     });
-    if (recomputed !== item.hashId) {
+    if (recomputed !== item.hash_id) {
       return {
         valid: false,
         totalEntries: chronological.length,
@@ -192,7 +253,7 @@ export function verifyAdminActionChain(): {
         checkedAt,
       };
     }
-    expectedPrev = item.hashId;
+    expectedPrev = item.hash_id;
   }
   return { valid: true, totalEntries: chronological.length, checkedAt };
 }

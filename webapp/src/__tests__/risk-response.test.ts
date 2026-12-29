@@ -11,6 +11,7 @@ import {
   recordSuspiciousEkycEvent,
   RISK_BASE_COOLDOWN_MS,
   RISK_MAX_COOLDOWN_MS,
+  RISK_SHARED_IP_THRESHOLD_COUNT,
   RISK_THRESHOLD_COUNT,
   unlockEkycCooldown,
 } from "@/lib/risk-response";
@@ -158,9 +159,9 @@ describe("Automated Internal Risk Response (eKYC FAKE)", () => {
     guestPost.cookies.set("ds_session", guestCookie);
     expect((await adminAlertsPost(guestPost)).status).toBe(403);
 
-    // Trigger 3 FAKE events for IP subject
+    // Trigger threshold FAKE events for shared IP subject (10 for NAT safety)
     const now = Date.now();
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < RISK_SHARED_IP_THRESHOLD_COUNT; i++) {
       recordSuspiciousEkycEvent({
         auditId: `ip-a${i}`,
         hashId: `0xip${i}`,

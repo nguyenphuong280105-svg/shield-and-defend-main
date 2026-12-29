@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { validateBackendUrl } from "@/lib/validation";
 
 const PING_TIMEOUT_MS = 4000;
@@ -49,7 +50,15 @@ async function checkTarget(baseUrl: string | undefined, mockMode: boolean) {
   }
 }
 
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const ip = getClientIp(request.headers);
+  const rl = checkRateLimit(`health:${ip}`, 60, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Quá nhiều yêu cầu kiểm tra trạng thái." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+    );
+  }
   const hasEnvUrl = Boolean(process.env.FASTAPI_BASE_URL?.trim());
   return checkTarget(
     process.env.FASTAPI_BASE_URL,
@@ -58,6 +67,14 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const ip = getClientIp(request.headers);
+  const rl = checkRateLimit(`health:${ip}`, 60, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Quá nhiều yêu cầu kiểm tra trạng thái." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+    );
+  }
   try {
     const body = (await request.json()) as {
       baseUrl?: string;

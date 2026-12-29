@@ -1,7 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { validateBackendUrl } from "@/lib/validation";
 
 export async function GET(request: NextRequest) {
+  const ip = getClientIp(request.headers);
+  const rl = checkRateLimit(`challenge:${ip}`, 30, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      { error: "Quá nhiều yêu cầu cấp mã thử thách. Vui lòng thử lại sau." },
+      { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+    );
+  }
+
   const queryUrl = request.nextUrl.searchParams.get("backendUrl")?.trim();
   const resolved = queryUrl || process.env.FASTAPI_BASE_URL?.trim();
 

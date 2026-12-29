@@ -39,6 +39,7 @@ import {
 import { appendServerAudit, listServerAudit } from "@/lib/server-audit";
 import { DELETE as privacyDelete } from "@/app/api/privacy/data/route";
 import { resetLoginFailuresForTest, updateUserAdmin } from "@/lib/auth";
+import { getDb } from "@/lib/db";
 import { resetRateLimitsForTest } from "@/lib/rate-limit";
 
 function createTestPngFile(name = "face.png"): File {
@@ -215,13 +216,11 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     expect(verifyJson.valid).toBe(true);
     expect(verifyJson.totalEntries).toBe(2);
 
-    // Tamper with audit-chain.json and verify detection
-    const chainFile = path.join(process.env.AUDIT_DATA_DIR!, "audit-chain.json");
-    const tampered = JSON.parse(fs.readFileSync(chainFile, "utf8")) as Array<{
-      payloadJson: string;
-    }>;
-    tampered[0].payloadJson = '{"tampered":true}';
-    fs.writeFileSync(chainFile, JSON.stringify(tampered), "utf8");
+    // Tamper with SQLite audit_chain row and verify detection
+    const db = getDb();
+    db.prepare("UPDATE audit_chain SET payload_json = ? WHERE seq = 1").run(
+      '{"tampered":true}'
+    );
 
     const tamperedRes = await auditVerifyGet(
       new NextRequest("http://localhost/api/audit/verify")

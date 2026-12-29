@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { appendServerAudit } from "@/lib/server-audit";
+import { logEvent } from "@/lib/logger";
 import {
   buildSubjectKey,
   checkEkycCooldown,
@@ -104,16 +105,26 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const {
+    challengeCode,
+    deviceInfo,
+    durationSec,
+    mockMode,
+    backendUrl,
+    isVirtualCamHint,
+  } = parsedMeta.data;
+
   const sessionUser = verifySessionToken(
     request.cookies.get(SESSION_COOKIE_NAME)?.value
   );
   const ownerId = sessionUser?.id ?? null;
   const ipMasked = maskIp(ip);
-  const { subjectKey } = buildSubjectKey(ownerId, ipMasked);
+  const { subjectKey } = buildSubjectKey(ownerId, ipMasked, deviceInfo);
 
   // Enforce temporary eKYC cooldown (no details leaked to user)
   const cooldownCheck = checkEkycCooldown(subjectKey);
   if (cooldownCheck.locked) {
+    logEvent("warn", "ekyc_cooldown_blocked", { subjectKey, ipMasked });
     return NextResponse.json(
       {
         error:
@@ -125,15 +136,6 @@ export async function POST(request: NextRequest) {
       }
     );
   }
-
-  const {
-    challengeCode,
-    deviceInfo,
-    durationSec,
-    mockMode,
-    backendUrl,
-    isVirtualCamHint,
-  } = parsedMeta.data;
 
   const resolvedBackend =
     backendUrl?.trim() || process.env.FASTAPI_BASE_URL?.trim();
@@ -370,7 +372,7 @@ export async function POST(request: NextRequest) {
     });
 
     if (verdict === "FAKE") {
-      recordSuspiciousEkycEvent({
+      const riskOut = recordSuspiciousEkycEvent({
         auditId: auditEntry.id,
         hashId: auditEntry.hashId,
         ownerId,
@@ -378,6 +380,14 @@ export async function POST(request: NextRequest) {
         deviceInfo,
         isVirtualCam: result.isVirtualCam,
         layers: result.layers,
+        subjectKeyOverride: subjectKey,
+      });
+      logEvent("warn", "ekyc_fake_flagged", {
+        subjectKey,
+        ipMasked,
+        spoofType: riskOut.event.spoofType,
+        suspectCountInWindow: riskOut.suspectCountInWindow,
+        cooldownApplied: riskOut.cooldownApplied,
       });
 
       // Do NOT expose spoof type, layer failure reasons, counts, or thresholds to end users
