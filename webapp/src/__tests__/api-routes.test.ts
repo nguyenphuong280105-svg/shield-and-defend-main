@@ -22,6 +22,21 @@ import {
   GET as adminGet,
   PATCH as adminPatch,
 } from "@/app/api/admin/overview/route";
+import {
+  DELETE as adminReviewsDelete,
+  GET as adminReviewsGet,
+  PATCH as adminReviewsPatch,
+  POST as adminReviewsPost,
+  PUT as adminReviewsPut,
+} from "@/app/api/admin/reviews/route";
+import {
+  DELETE as adminActionsDelete,
+  GET as adminActionsGet,
+  PATCH as adminActionsPatch,
+  POST as adminActionsPost,
+  PUT as adminActionsPut,
+} from "@/app/api/admin/actions/route";
+import { appendServerAudit, listServerAudit } from "@/lib/server-audit";
 import { DELETE as privacyDelete } from "@/app/api/privacy/data/route";
 import { resetLoginFailuresForTest, updateUserAdmin } from "@/lib/auth";
 import { resetRateLimitsForTest } from "@/lib/rate-limit";
@@ -424,5 +439,130 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     authPrivacyReq.cookies.set("ds_session", userCookie!);
     const authPrivacyRes = await privacyDelete(authPrivacyReq);
     expect(authPrivacyRes.status).toBe(200);
+  });
+
+  it("blocks guests from all admin APIs, preserves original verdict on review, and makes admin logs immutable", async () => {
+    const adminReg = await registerPost(
+      new NextRequest("http://localhost/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "ops-admin@test.vn",
+          password: "password123",
+          displayName: "Ops Admin",
+        }),
+      })
+    );
+    const adminJson = (await adminReg.json()) as { user: { id: string } };
+    updateUserAdmin(adminJson.user.id, { role: "admin" });
+    const adminCookie = adminReg.cookies.get("ds_session")!.value;
+
+    const guestReg = await registerPost(
+      new NextRequest("http://localhost/api/auth/register", {
+        method: "POST",
+        body: JSON.stringify({
+          email: "guest-check@test.vn",
+          password: "password123",
+          displayName: "Guest Check",
+        }),
+      })
+    );
+    const guestJson = (await guestReg.json()) as { user: { id: string } };
+    const guestCookie = guestReg.cookies.get("ds_session")!.value;
+
+    // Seed an INCONCLUSIVE eKYC audit entry
+    const caseEntry = appendServerAudit({
+      ownerId: guestJson.user.id,
+      type: "ekyc",
+      status: "inconclusive",
+      title: "Cần kiểm tra lại eKYC",
+      subtitle: "Thiếu tín hiệu phụ",
+      verification: {
+        verdict: "INCONCLUSIVE",
+        rppgScore: null,
+        measuredBpm: null,
+        avSyncScore: null,
+        isVirtualCam: false,
+        hashId: "",
+        reason: "Thiếu tín hiệu phụ",
+        challengeCode: "1234",
+        createdAt: new Date().toISOString(),
+        isSimulated: false,
+        layers: {
+          quality: { status: "pass", label: "Đủ sáng" },
+          rppg: { status: "warn", label: "Tín hiệu yếu" },
+        },
+      },
+    });
+
+    // Unauthenticated requests get 401
+    expect((await adminGet(new NextRequest("http://localhost/api/admin/overview"))).status).toBe(401);
+    expect((await adminReviewsGet(new NextRequest("http://localhost/api/admin/reviews"))).status).toBe(401);
+    expect((await adminActionsGet(new NextRequest("http://localhost/api/admin/actions"))).status).toBe(401);
+
+    // Guest requests get 403 on ALL admin endpoints
+    const guestReviewsReq = new NextRequest("http://localhost/api/admin/reviews");
+    guestReviewsReq.cookies.set("ds_session", guestCookie);
+    expect((await adminReviewsGet(guestReviewsReq)).status).toBe(403);
+
+    const guestReviewsPostReq = new NextRequest("http://localhost/api/admin/reviews", {
+      method: "POST",
+      body: JSON.stringify({
+        caseAuditId: caseEntry.id,
+        decision: "PASS",
+        note: "Khách tự duyệt",
+      }),
+    });
+    guestReviewsPostReq.cookies.set("ds_session", guestCookie);
+    expect((await adminReviewsPost(guestReviewsPostReq)).status).toBe(403);
+
+    const guestActionsReq = new NextRequest("http://localhost/api/admin/actions");
+    guestActionsReq.cookies.set("ds_session", guestCookie);
+    expect((await adminActionsGet(guestActionsReq)).status).toBe(403);
+
+    // Admin adds a NEW review record; original machine verdict must stay INCONCLUSIVE
+    const reviewPostReq = new NextRequest("http://localhost/api/admin/reviews", {
+      method: "POST",
+      body: JSON.stringify({
+        caseAuditId: caseEntry.id,
+        decision: "FAKE",
+        note: "Ghi nhận nghi ngờ phát lại sau kiểm tra chéo.",
+      }),
+    });
+    reviewPostReq.cookies.set("ds_session", adminCookie);
+    expect((await adminReviewsPost(reviewPostReq)).status).toBe(201);
+
+    const afterAudit = listServerAudit("ekyc").find((i) => i.id === caseEntry.id);
+    expect(afterAudit?.status).toBe("inconclusive");
+    expect(afterAudit?.verification?.verdict).toBe("INCONCLUSIVE");
+
+    // Admin locks guest user -> must be recorded in immutable admin-actions log
+    const lockReq = new NextRequest("http://localhost/api/admin/overview", {
+      method: "PATCH",
+      body: JSON.stringify({ userId: guestJson.user.id, locked: true }),
+    });
+    lockReq.cookies.set("ds_session", adminCookie);
+    expect((await adminPatch(lockReq)).status).toBe(200);
+
+    const actionsReq = new NextRequest("http://localhost/api/admin/actions");
+    actionsReq.cookies.set("ds_session", adminCookie);
+    const actionsRes = await adminActionsGet(actionsReq);
+    expect(actionsRes.status).toBe(200);
+    const actionsJson = (await actionsRes.json()) as {
+      actions: Array<{ action: string }>;
+      chainReport: { valid: boolean; totalEntries: number };
+    };
+    expect(actionsJson.chainReport.valid).toBe(true);
+    expect(actionsJson.chainReport.totalEntries).toBe(2);
+    expect(actionsJson.actions.map((a) => a.action)).toContain("CASE_REVIEW_ADDED");
+    expect(actionsJson.actions.map((a) => a.action)).toContain("USER_LOCK");
+
+    // Edit / delete attempts from web are blocked with 405
+    expect(adminReviewsPut().status).toBe(405);
+    expect(adminReviewsPatch().status).toBe(405);
+    expect(adminReviewsDelete().status).toBe(405);
+    expect(adminActionsPost().status).toBe(405);
+    expect(adminActionsPut().status).toBe(405);
+    expect(adminActionsPatch().status).toBe(405);
+    expect(adminActionsDelete().status).toBe(405);
   });
 });
