@@ -417,29 +417,72 @@ export function DefendEkycView({
           );
         }
 
+        const usedCode = options.challengeOverride ?? challenge;
+        // Clear one-time challengeId immediately so a repeat recording can never reuse it
+        challengeIdRef.current = null;
+
         const res = await fetch("/api/defend/verify", {
           method: "POST",
           body: formData,
         });
-        const data = (await res.json()) as VerificationResult & {
-          error?: string;
-        };
+
+        let data: (VerificationResult & { error?: string }) | null = null;
+        try {
+          data = (await res.json()) as VerificationResult & { error?: string };
+        } catch {
+          data = null;
+        }
 
         await refreshAudit();
 
         if (!res.ok) {
           setFlow("idle");
           setPhase("warning");
-          const msg =
-            data.reason ||
-            data.error ||
-            "Không xác thực được: máy chủ AI gặp lỗi.";
+          const fallbackMsg =
+            res.status === 429
+              ? "Tạm thời bị giới hạn yêu cầu hoặc xác thực. Vui lòng chờ ít phút rồi thử lại."
+              : res.status === 400
+              ? "Mã thử thách đã hết hạn hoặc yêu cầu không hợp lệ (lỗi kỹ thuật). Vui lòng thử lại."
+              : `Không xác thực được vì lý do kỹ thuật (HTTP ${res.status}).`;
+          const msg = data?.reason || data?.error || fallbackMsg;
           setStatus(msg);
           setErrorBanner(msg);
           showToast(msg, "danger");
-          if (data.verdict === "UNVERIFIED") {
-            onResult(data);
-          }
+          onResult({
+            verdict: "UNVERIFIED",
+            rppgScore: null,
+            measuredBpm: null,
+            avSyncScore: null,
+            isVirtualCam: Boolean(options.virtualCamDetected),
+            hashId: data?.hashId ?? "",
+            reason: msg,
+            challengeCode: usedCode,
+            createdAt: data?.createdAt ?? new Date().toISOString(),
+            isSimulated: false,
+          });
+          return;
+        }
+
+        if (!data || !data.verdict) {
+          const msg =
+            "Không xác thực được: phản hồi từ máy chủ không đầy đủ (lỗi kỹ thuật).";
+          setFlow("idle");
+          setPhase("warning");
+          setStatus(msg);
+          setErrorBanner(msg);
+          showToast(msg, "danger");
+          onResult({
+            verdict: "UNVERIFIED",
+            rppgScore: null,
+            measuredBpm: null,
+            avSyncScore: null,
+            isVirtualCam: Boolean(options.virtualCamDetected),
+            hashId: "",
+            reason: msg,
+            challengeCode: usedCode,
+            createdAt: new Date().toISOString(),
+            isSimulated: false,
+          });
           return;
         }
 
@@ -453,12 +496,24 @@ export function DefendEkycView({
       } catch {
         if (sessionTokenRef.current !== token) return;
         const msg =
-          "Không xác thực được: không thể kết nối tới máy chủ phân tích.";
+          "Không xác thực được vì lý do kỹ thuật: không thể kết nối tới máy chủ phân tích.";
         setFlow("idle");
         setPhase("warning");
         setStatus(msg);
         setErrorBanner(msg);
         showToast(msg, "danger");
+        onResult({
+          verdict: "UNVERIFIED",
+          rppgScore: null,
+          measuredBpm: null,
+          avSyncScore: null,
+          isVirtualCam: Boolean(options.virtualCamDetected),
+          hashId: "",
+          reason: msg,
+          challengeCode: options.challengeOverride ?? challenge,
+          createdAt: new Date().toISOString(),
+          isSimulated: false,
+        });
       }
     },
     [
@@ -475,6 +530,34 @@ export function DefendEkycView({
       showToast,
     ]
   );
+
+  const fetchFreshChallenge = useCallback(async (): Promise<string> => {
+    let issuedCode = challenge;
+    try {
+      const chRes = await fetch(
+        `/api/defend/challenge?backendUrl=${encodeURIComponent(config.baseUrl)}`,
+        { cache: "no-store" }
+      );
+      if (chRes.ok) {
+        const chData = (await chRes.json()) as {
+          challenge_id?: string;
+          challenge_code?: string;
+          actions?: Array<{ id: string; label: string }>;
+        };
+        if (chData.challenge_id && chData.challenge_code) {
+          challengeIdRef.current = chData.challenge_id;
+          issuedCode = chData.challenge_code;
+          setChallenge(issuedCode);
+          if (Array.isArray(chData.actions) && chData.actions.length > 0) {
+            setChallengeActions(chData.actions);
+          }
+        }
+      }
+    } catch {
+      // If challenge endpoint is unreachable, verify call will fail honestly with 503
+    }
+    return issuedCode;
+  }, [challenge, config.baseUrl]);
 
   const prepareAndStart = async () => {
     if (!consentGiven) {
@@ -512,30 +595,7 @@ export function DefendEkycView({
     }
 
     try {
-      let issuedCode = challenge;
-      try {
-        const chRes = await fetch(
-          `/api/defend/challenge?backendUrl=${encodeURIComponent(config.baseUrl)}`,
-          { cache: "no-store" }
-        );
-        if (chRes.ok) {
-          const chData = (await chRes.json()) as {
-            challenge_id?: string;
-            challenge_code?: string;
-            actions?: Array<{ id: string; label: string }>;
-          };
-          if (chData.challenge_id && chData.challenge_code) {
-            challengeIdRef.current = chData.challenge_id;
-            issuedCode = chData.challenge_code;
-            setChallenge(issuedCode);
-            if (Array.isArray(chData.actions) && chData.actions.length > 0) {
-              setChallengeActions(chData.actions);
-            }
-          }
-        }
-      } catch {
-        // If challenge endpoint is unreachable, verify call will fail honestly with 503
-      }
+      const issuedCode = await fetchFreshChallenge();
 
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
@@ -590,10 +650,14 @@ export function DefendEkycView({
       return;
     }
     if (!config.mockMode && cameraReady && streamRef.current) {
-      void runRecordingAndVerify({
-        virtualCamDetected: isVirtualCam,
-        simOnly: false,
-      });
+      void (async () => {
+        const issuedCode = await fetchFreshChallenge();
+        await runRecordingAndVerify({
+          virtualCamDetected: isVirtualCam,
+          simOnly: false,
+          challengeOverride: issuedCode,
+        });
+      })();
       return;
     }
     void prepareAndStart();
@@ -1085,6 +1149,16 @@ export function DefendEkycView({
                     backgroundColor: phaseMeta.lightColor,
                   }}
                 />
+              </div>
+            )}
+
+            {errorBanner && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 border border-[#A8261C] bg-[#A8261C]/10 p-3 text-[12.5px] text-[#A8261C]"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{errorBanner}</span>
               </div>
             )}
 
