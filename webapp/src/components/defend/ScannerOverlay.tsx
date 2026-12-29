@@ -56,7 +56,7 @@ export function ScannerOverlay({
 
   return (
     <div className="relative aspect-square w-full max-w-[380px] mx-auto">
-      <div className="absolute inset-2 overflow-hidden rounded-full bg-[#12171A]">
+      <div className="face-guide-frame absolute inset-2 overflow-hidden rounded-full bg-[#12171A]">
         {children}
       </div>
 
