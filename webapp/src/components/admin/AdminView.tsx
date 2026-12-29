@@ -82,10 +82,51 @@ interface ProcStat {
   maxMs: number;
 }
 
+interface AdminRiskAlert {
+  id: string;
+  severity: "medium" | "high";
+  subjectKey: string;
+  subjectType: "user" | "ip";
+  ownerId: string | null;
+  ipMasked: string;
+  deviceInfo: string;
+  spoofType:
+    | "printed_or_screen"
+    | "face_swap"
+    | "virtual_cam"
+    | "challenge_mismatch"
+    | "identity_mismatch"
+    | "unknown";
+  spoofLabel: string;
+  auditId: string;
+  hashId: string;
+  suspectCountInWindow: number;
+  cooldownApplied: boolean;
+  cooldownMinutes: number | null;
+  flagged: boolean;
+  createdAt: string;
+  unlockedBy: string | null;
+  unlockedAt: string | null;
+}
+
+interface AdminRiskCooldown {
+  subjectKey: string;
+  subjectType: "user" | "ip";
+  ipMasked: string;
+  tier: number;
+  lockedUntil: string | null;
+  lockedUntilMs: number | null;
+  lastTriggeredAt: string;
+  unlockedBy: string | null;
+  unlockedAt: string | null;
+}
+
 interface AdminOverviewData {
   users: AuthUser[];
   chainReport: ChainVerifyReport;
   systemLogs: AdminSystemLog[];
+  riskAlerts?: AdminRiskAlert[];
+  riskCooldowns?: AdminRiskCooldown[];
   aiHealth: {
     reachable: boolean;
     status: string;
@@ -190,6 +231,11 @@ export function AdminView() {
   const [reviewNote, setReviewNote] = useState("");
   const [submittingReview, setSubmittingReview] = useState(false);
 
+  // Risk alert filters
+  const [alertSeverityFilter, setAlertSeverityFilter] = useState<"all" | "high" | "medium">("all");
+  const [alertTypeFilter, setAlertTypeFilter] = useState<string>("all");
+  const [unlockingKey, setUnlockingKey] = useState<string | null>(null);
+
   const loadOverview = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -281,6 +327,49 @@ export function AdminView() {
       setSubmittingReview(false);
     }
   };
+
+  const handleUnlockCooldown = async (subjectKey: string) => {
+    setUnlockingKey(subjectKey);
+    try {
+      const res = await fetch("/api/admin/alerts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ subjectKey }),
+      });
+      const body = (await res.json()) as { error?: string };
+      if (!res.ok) {
+        showToast(body.error || "Không thể mở khoá.", "danger");
+        return;
+      }
+      showToast("Đã mở khoá tạm thời eKYC và ghi nhật ký admin.", "success");
+      await loadOverview();
+    } catch {
+      showToast("Lỗi kết nối khi mở khoá.", "danger");
+    } finally {
+      setUnlockingKey(null);
+    }
+  };
+
+  const filteredAlerts = useMemo(() => {
+    const list = data?.riskAlerts ?? [];
+    return list.filter((a) => {
+      if (alertSeverityFilter !== "all" && a.severity !== alertSeverityFilter) {
+        return false;
+      }
+      if (alertTypeFilter !== "all" && a.spoofType !== alertTypeFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [data, alertSeverityFilter, alertTypeFilter]);
+
+  const cooldownMap = useMemo(() => {
+    const map = new Map<string, AdminRiskCooldown>();
+    for (const c of data?.riskCooldowns ?? []) {
+      map.set(c.subjectKey, c);
+    }
+    return map;
+  }, [data]);
 
   const filteredUsers = useMemo(() => {
     if (!data) return [];
@@ -682,6 +771,154 @@ export function AdminView() {
                         </td>
                       </tr>
                     ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {/* 3b. Risk Alerts & Flagged Sessions */}
+          <section className="paper-card overflow-hidden" aria-labelledby="sec-alerts">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
+              <div>
+                <h2 id="sec-alerts" className="text-[15px] font-bold">
+                  Cảnh báo &amp; phiên nghi vấn giả mạo ({filteredAlerts.length})
+                </h2>
+                <p className="text-[12px] text-[var(--text-muted)]">
+                  Tự động tạm khoá xác thực eKYC khi vượt ngưỡng (tăng dần khi tái phạm, không khoá vĩnh viễn). Chỉ lưu nội bộ, không gửi ra ngoài.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={alertSeverityFilter}
+                  onChange={(e) =>
+                    setAlertSeverityFilter(e.target.value as "all" | "high" | "medium")
+                  }
+                  aria-label="Lọc cảnh báo theo mức độ"
+                  className="border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-[12.5px]"
+                >
+                  <option value="all">Mọi mức độ</option>
+                  <option value="high">Ưu tiên cao</option>
+                  <option value="medium">Trung bình</option>
+                </select>
+                <select
+                  value={alertTypeFilter}
+                  onChange={(e) => setAlertTypeFilter(e.target.value)}
+                  aria-label="Lọc cảnh báo theo loại nghi vấn"
+                  className="border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 py-1.5 text-[12.5px]"
+                >
+                  <option value="all">Mọi loại nghi vấn</option>
+                  <option value="printed_or_screen">Ảnh in / màn hình</option>
+                  <option value="face_swap">Ghép mặt / deepfake</option>
+                  <option value="virtual_cam">Camera ảo</option>
+                  <option value="challenge_mismatch">Sai thử thách</option>
+                  <option value="identity_mismatch">Khác người</option>
+                  <option value="unknown">Chưa phân loại</option>
+                </select>
+              </div>
+            </div>
+
+            {filteredAlerts.length === 0 ? (
+              <p className="px-5 py-5 text-[12.5px] text-[var(--text-muted)]">
+                Chưa có dữ liệu cảnh báo nghi vấn.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[12px]">
+                  <thead className="bg-[var(--surface-sunken)] text-[var(--text-secondary)]">
+                    <tr>
+                      <th className="border-b border-[var(--border-subtle)] px-4 py-2 font-semibold">
+                        Mức độ / Loại nghi vấn
+                      </th>
+                      <th className="border-b border-[var(--border-subtle)] px-4 py-2 font-semibold">
+                        Đối tượng / IP rút gọn / Thiết bị
+                      </th>
+                      <th className="border-b border-[var(--border-subtle)] px-4 py-2 font-semibold">
+                        Thời gian / Lần nghi ngờ
+                      </th>
+                      <th className="border-b border-[var(--border-subtle)] px-4 py-2 font-semibold">
+                        Tạm khoá eKYC
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {filteredAlerts.map((alert) => {
+                      const cd = cooldownMap.get(alert.subjectKey);
+                      const isLockedNow = Boolean(
+                        cd && cd.lockedUntilMs && cd.lockedUntilMs > Date.now()
+                      );
+                      return (
+                        <tr key={alert.id}>
+                          <td className="px-4 py-3 align-top">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <StatusBadge
+                                label={
+                                  alert.severity === "high" ? "CAO" : "TRUNG BÌNH"
+                                }
+                                tone={alert.severity === "high" ? "danger" : "warning"}
+                                compact
+                              />
+                              <StatusBadge label="Nghi vấn" tone="neutral" compact />
+                            </div>
+                            <div className="mt-1 font-semibold">
+                              {alert.spoofLabel}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 align-top">
+                            <div className="font-mono-code text-[11.5px] font-semibold">
+                              {alert.subjectKey}
+                            </div>
+                            <div className="text-[11.5px] text-[var(--text-secondary)]">
+                              IP: {alert.ipMasked}
+                            </div>
+                            <div className="max-w-[240px] truncate text-[11px] text-[var(--text-muted)]">
+                              {alert.deviceInfo}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 align-top">
+                            <div>{formatDateTime(alert.createdAt)}</div>
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              Số lần trong cửa sổ: {alert.suspectCountInWindow}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 align-top">
+                            {isLockedNow && cd?.lockedUntil ? (
+                              <div className="space-y-1.5">
+                                <div className="font-semibold text-[#A8261C]">
+                                  Tạm khoá đến {formatDateTime(cd.lockedUntil)}
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={unlockingKey === alert.subjectKey}
+                                  onClick={() =>
+                                    void handleUnlockCooldown(alert.subjectKey)
+                                  }
+                                  className="inline-flex items-center gap-1 border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[11.5px] font-semibold hover:bg-[var(--surface-sunken)] disabled:opacity-50"
+                                >
+                                  <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>
+                                    {unlockingKey === alert.subjectKey
+                                      ? "Đang mở..."
+                                      : "Mở khoá thủ công"}
+                                  </span>
+                                </button>
+                              </div>
+                            ) : alert.unlockedBy && alert.unlockedAt ? (
+                              <div className="text-[11.5px] text-[#2C7A52]">
+                                Đã mở khoá bởi <strong>{alert.unlockedBy}</strong>
+                                <div className="text-[10.5px] text-[var(--text-muted)]">
+                                  lúc {formatDateTime(alert.unlockedAt)}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-[11.5px] text-[var(--text-muted)]">
+                                Không tạm khoá
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

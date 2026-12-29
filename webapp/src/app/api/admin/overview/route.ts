@@ -9,6 +9,7 @@ import {
   type AdminReviewRecord,
 } from "@/lib/admin-store";
 import { listAllUsers, updateUserAdmin } from "@/lib/auth";
+import { listRiskOverview } from "@/lib/risk-response";
 import { listServerAudit, verifyServerAuditChain } from "@/lib/server-audit";
 
 async function probeAiBackend() {
@@ -70,6 +71,7 @@ export async function GET(request: NextRequest) {
   const reviews = listAdminReviews();
   const adminActions = listAdminActions().slice(0, 100);
   const adminActionChainReport = verifyAdminActionChain();
+  const { alerts: riskAlerts, cooldowns: riskCooldowns } = listRiskOverview();
   const aiHealth = await probeAiBackend();
 
   // Processing times measured from real audit entries
@@ -230,6 +232,8 @@ export async function GET(request: NextRequest) {
     reviewCases,
     adminActions,
     adminActionChainReport,
+    riskAlerts,
+    riskCooldowns,
     stats: {
       totalUsers: users.length,
       totalAudit: auditItems.length,

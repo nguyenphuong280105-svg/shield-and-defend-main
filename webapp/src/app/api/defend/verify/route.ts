@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { appendServerAudit } from "@/lib/server-audit";
+import {
+  buildSubjectKey,
+  checkEkycCooldown,
+  maskIp,
+  recordSuspiciousEkycEvent,
+} from "@/lib/risk-response";
 import type { VerificationResult } from "@/lib/types";
 import {
   ALLOWED_VIDEO_MIME,
@@ -102,6 +108,23 @@ export async function POST(request: NextRequest) {
     request.cookies.get(SESSION_COOKIE_NAME)?.value
   );
   const ownerId = sessionUser?.id ?? null;
+  const ipMasked = maskIp(ip);
+  const { subjectKey } = buildSubjectKey(ownerId, ipMasked);
+
+  // Enforce temporary eKYC cooldown (no details leaked to user)
+  const cooldownCheck = checkEkycCooldown(subjectKey);
+  if (cooldownCheck.locked) {
+    return NextResponse.json(
+      {
+        error:
+          "Tính năng xác thực tạm thời chưa khả dụng. Vui lòng thử lại sau ít phút hoặc liên hệ bộ phận hỗ trợ.",
+      },
+      {
+        status: 429,
+        headers: { "Retry-After": String(cooldownCheck.retryAfterSec) },
+      }
+    );
+  }
 
   const {
     challengeCode,
@@ -330,7 +353,7 @@ export async function POST(request: NextRequest) {
       verdict === "PASS"
         ? "Xác thực eKYC thành công"
         : verdict === "FAKE"
-        ? "Phát hiện dấu hiệu giả mạo"
+        ? "[Nghi vấn] Xác thực không đạt"
         : verdict === "INCONCLUSIVE"
         ? "Chưa kết luận được eKYC"
         : "Không xác thực được eKYC";
@@ -345,6 +368,32 @@ export async function POST(request: NextRequest) {
       verification: result,
       isSimulated: false,
     });
+
+    if (verdict === "FAKE") {
+      recordSuspiciousEkycEvent({
+        auditId: auditEntry.id,
+        hashId: auditEntry.hashId,
+        ownerId,
+        ip,
+        deviceInfo,
+        isVirtualCam: result.isVirtualCam,
+        layers: result.layers,
+      });
+
+      // Do NOT expose spoof type, layer failure reasons, counts, or thresholds to end users
+      return NextResponse.json({
+        ...result,
+        hashId: auditEntry.hashId,
+        reason:
+          "Xác thực chưa đạt yêu cầu. Vui lòng thử lại sau trong điều kiện ánh sáng ổn định hoặc liên hệ hỗ trợ.",
+        layers: undefined,
+        rppgScore: null,
+        measuredBpm: null,
+        rppgSnrDb: null,
+        avSyncScore: null,
+        recognizedTranscript: null,
+      });
+    }
 
     return NextResponse.json({ ...result, hashId: auditEntry.hashId });
   } catch {
