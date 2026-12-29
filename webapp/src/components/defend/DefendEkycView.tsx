@@ -26,6 +26,7 @@ import {
   ScannerOverlay,
   type ScannerPhase,
 } from "@/components/defend/ScannerOverlay";
+import { FaceMeshOverlay } from "@/components/defend/FaceMeshOverlay";
 import { StatusBadge } from "@/components/ui/Primitives";
 
 type FlowState = "idle" | "initializing" | "recording" | "analyzing";
@@ -61,6 +62,11 @@ export function DefendEkycView({
   const [secondsLeft, setSecondsLeft] = useState(10);
   const [cameraReady, setCameraReady] = useState(false);
   const [isVirtualCam, setIsVirtualCam] = useState(false);
+  const [showFaceMesh, setShowFaceMesh] = useState(true);
+  const [meshStatus, setMeshStatus] = useState<
+    "idle" | "loading" | "ready" | "error"
+  >("idle");
+  const meshFaceCountRef = useRef<number | null>(null);
   const [liveWarnings, setLiveWarnings] = useState<{
     brightness: "ok" | "low" | "high";
     faceCount: number | null;
@@ -109,8 +115,8 @@ export function DefendEkycView({
       const brightness =
         meanLuma < 55 ? "low" : meanLuma > 225 ? "high" : "ok";
 
-      let faceCount: number | null = null;
-      if (detector) {
+      let faceCount: number | null = meshFaceCountRef.current;
+      if (faceCount === null && detector) {
         try {
           const faces = await detector.detect(video);
           faceCount = faces.length;
@@ -123,6 +129,10 @@ export function DefendEkycView({
 
     return () => clearInterval(timer);
   }, [cameraReady]);
+
+  const handleMeshFaceCount = useCallback((count: number) => {
+    meshFaceCountRef.current = count;
+  }, []);
 
   const stopMedia = useCallback(() => {
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
@@ -600,6 +610,13 @@ export function DefendEkycView({
                   cameraReady ? "block" : "hidden"
                 }`}
               />
+              <FaceMeshOverlay
+                videoRef={videoRef}
+                active={cameraReady}
+                visible={showFaceMesh}
+                onFaceCountChange={handleMeshFaceCount}
+                onMeshStatusChange={setMeshStatus}
+              />
 
               {!cameraReady && (
                 <div
@@ -665,6 +682,28 @@ export function DefendEkycView({
                 </div>
               )}
             </ScannerOverlay>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
+              <span className="text-[12px] text-[var(--text-secondary)]">
+                Lưới 468 điểm ôm sát mặt:{" "}
+                <strong className="text-[var(--text-primary)]">
+                  {!cameraReady
+                    ? "Chờ camera"
+                    : meshStatus === "ready"
+                    ? "Đang bám mặt"
+                    : meshStatus === "loading"
+                    ? "Đang tải mô hình..."
+                    : "Không khả dụng"}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowFaceMesh((v) => !v)}
+                aria-pressed={showFaceMesh}
+                className="border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-sunken)]"
+              >
+                {showFaceMesh ? "Ẩn lưới khuôn mặt" : "Hiện lưới khuôn mặt"}
+              </button>
+            </div>
           </div>
         </div>
 
