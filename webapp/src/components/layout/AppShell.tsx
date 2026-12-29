@@ -197,17 +197,17 @@ export function AppShell({
       <div className="flex-1 flex flex-col min-w-0">
         {/* Top Utility Header */}
         <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--surface-card)]/95 backdrop-blur-md">
-          <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-3 sm:gap-3 sm:px-6">
             {/* Mobile Brand */}
             <button
               type="button"
               onClick={() => onSelectTab("home")}
-              className="flex items-center gap-2.5 text-left md:hidden"
+              className="flex min-w-0 items-center gap-2 text-left md:hidden"
             >
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center bg-[var(--primary-accent)] text-white">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center bg-[var(--primary-accent)] text-white sm:h-9 sm:w-9">
                 <Shield className="h-4 w-4" aria-hidden="true" />
               </span>
-              <span className="text-[15px] sm:text-[16px] font-bold text-[var(--text-primary)] whitespace-nowrap">
+              <span className="truncate text-[14.5px] font-bold text-[var(--text-primary)] sm:text-[16px]">
                 Defend &amp; Shield
               </span>
             </button>
@@ -256,7 +256,7 @@ export function AppShell({
                 onClick={() => setConfigOpen(true)}
                 title="Cấu hình máy chủ API"
                 aria-label="Cấu hình máy chủ API"
-                className="flex h-9 w-9 items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-sunken)] hover:text-[var(--text-primary)]"
+                className="hidden h-9 w-9 items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-sunken)] hover:text-[var(--text-primary)] sm:flex"
               >
                 <SlidersHorizontal className="h-[18px] w-[18px]" />
               </button>
