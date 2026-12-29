@@ -65,31 +65,19 @@ export function ScannerOverlay({
         className="pointer-events-none absolute inset-0 h-full w-full"
         aria-hidden="true"
       >
-        {/* Subtle outer halo */}
+        {/* Dashed static alignment ring (no glow, no fake sweep) */}
         <circle
           cx="100"
           cy="100"
           r={r}
           fill="none"
           stroke={stageColor}
-          strokeOpacity="0.08"
-          strokeWidth="6"
-        />
-
-        {/* Dashed scanner ring */}
-        <circle
-          cx="100"
-          cy="100"
-          r={r}
-          fill="none"
-          stroke={stageColor}
-          strokeOpacity="0.38"
-          strokeWidth="1.4"
+          strokeOpacity="0.45"
+          strokeWidth="1.2"
           strokeDasharray="6 5"
-          strokeLinecap="round"
         />
 
-        {/* Progress arc */}
+        {/* Real recording progress arc */}
         {clamped > 0 && (
           <circle
             cx="100"
@@ -97,31 +85,13 @@ export function ScannerOverlay({
             r={r}
             fill="none"
             stroke={stageColor}
-            strokeWidth="3.2"
-            strokeLinecap="round"
+            strokeWidth="2.6"
             strokeDasharray={circumference}
             strokeDashoffset={progressOffset}
             transform="rotate(-90 100 100)"
             className="transition-[stroke-dashoffset] duration-100"
           />
         )}
-
-        {/* Rotating sweep arc */}
-        <g
-          className={
-            phase === "scanning" ? "origin-center animate-spin" : "origin-center"
-          }
-          style={{ animationDuration: "4s" }}
-        >
-          <path
-            d="M 100 7 A 93 93 0 0 1 178 49"
-            fill="none"
-            stroke={stageColor}
-            strokeOpacity="0.85"
-            strokeWidth="2.8"
-            strokeLinecap="round"
-          />
-        </g>
 
         {/* 4 cardinal alignment ticks */}
         <line

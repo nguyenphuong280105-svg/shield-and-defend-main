@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertCircle,
+  CheckSquare,
   FlaskConical,
   Lightbulb,
   Loader2,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   ScanFace,
   ShieldCheck,
+  Square,
   Video,
   VideoOff,
   Volume2,
@@ -26,7 +28,10 @@ import {
   ScannerOverlay,
   type ScannerPhase,
 } from "@/components/defend/ScannerOverlay";
-import { FaceMeshOverlay } from "@/components/defend/FaceMeshOverlay";
+import {
+  FaceMeshOverlay,
+  type FaceTelemetry,
+} from "@/components/defend/FaceMeshOverlay";
 import { StatusBadge } from "@/components/ui/Primitives";
 
 type FlowState = "idle" | "initializing" | "recording" | "analyzing";
@@ -73,6 +78,21 @@ export function DefendEkycView({
   const [meshStatus, setMeshStatus] = useState<
     "idle" | "loading" | "ready" | "error"
   >("idle");
+  const [meshError, setMeshError] = useState<string | null>(null);
+  const [meshResetKey, setMeshResetKey] = useState(0);
+  const [telemetry, setTelemetry] = useState<FaceTelemetry>({
+    faceCount: 0,
+    position: "center",
+    distance: "ok",
+    stability: "ok",
+    yaw: 0,
+    ear: 0,
+    actionsDone: {
+      turn_left: false,
+      turn_right: false,
+      blink: false,
+    },
+  });
   const meshFaceCountRef = useRef<number | null>(null);
   const [liveWarnings, setLiveWarnings] = useState<{
     brightness: "ok" | "low" | "high";
@@ -141,6 +161,25 @@ export function DefendEkycView({
     meshFaceCountRef.current = count;
   }, []);
 
+  const handleMeshTelemetry = useCallback((next: FaceTelemetry) => {
+    setTelemetry(next);
+  }, []);
+
+  const handleMeshStatus = useCallback(
+    (nextStatus: "loading" | "ready" | "error", errorMessage?: string) => {
+      setMeshStatus(nextStatus);
+      if (nextStatus === "error") {
+        setMeshError(
+          errorMessage ||
+            "Không tải được mô hình MediaPipe Face Landmarker. Hệ thống không giả vờ quét lưới."
+        );
+      } else {
+        setMeshError(null);
+      }
+    },
+    []
+  );
+
   const stopMedia = useCallback(() => {
     if (recorderRef.current && recorderRef.current.state !== "inactive") {
       try {
@@ -194,6 +233,11 @@ export function DefendEkycView({
       const totalMs = durationSec * 1000;
 
       setErrorBanner(null);
+      setMeshResetKey((k) => k + 1);
+      setTelemetry((prev) => ({
+        ...prev,
+        actionsDone: { turn_left: false, turn_right: false, blink: false },
+      }));
       setFlow("recording");
       setPhase("scanning");
       setProgress(0);
@@ -585,12 +629,61 @@ export function DefendEkycView({
                 <p className="text-[13.5px] text-[var(--text-secondary)]">
                   Thực hiện lần lượt các yêu cầu ngẫu nhiên sau:
                 </p>
-                <ol className="mt-1.5 space-y-1 text-[12.5px] font-semibold text-[var(--text-primary)]">
-                  {challengeActions.map((act, idx) => (
-                    <li key={act.id}>
-                      {idx + 1}. {act.label}
-                    </li>
-                  ))}
+                <ol className="mt-1.5 space-y-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                  {challengeActions.map((act, idx) => {
+                    const isClientTrackable =
+                      act.id === "turn_left" ||
+                      act.id === "turn_right" ||
+                      act.id === "blink";
+                    const done =
+                      isClientTrackable &&
+                      telemetry.actionsDone[
+                        act.id as "turn_left" | "turn_right" | "blink"
+                      ];
+                    return (
+                      <li
+                        key={act.id}
+                        className="flex items-center justify-between gap-2 border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-2.5 py-1.5"
+                      >
+                        <span className="flex items-center gap-2">
+                          {isClientTrackable ? (
+                            done ? (
+                              <CheckSquare
+                                className="h-4 w-4 shrink-0 text-[#2C7A52]"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Square
+                                className="h-4 w-4 shrink-0 text-[var(--text-muted)]"
+                                aria-hidden="true"
+                              />
+                            )
+                          ) : (
+                            <Mic
+                              className="h-4 w-4 shrink-0 text-[#175A6B]"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>
+                            {idx + 1}. {act.label}
+                          </span>
+                        </span>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            done
+                              ? "text-[#2C7A52]"
+                              : "text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          {isClientTrackable
+                            ? done
+                              ? "Đã ghi nhận"
+                              : "Chưa thực hiện"
+                            : "Kiểm tra ở máy chủ"}
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ol>
                 <div
                   className="font-mono-code mt-2 text-[28px] font-bold tracking-[0.2em] text-[var(--text-primary)] sm:text-[30px]"
@@ -598,8 +691,10 @@ export function DefendEkycView({
                 >
                   {formatSpacedCode(challenge)}
                 </div>
-                <p className="mt-1 text-[12px] text-[var(--text-muted)]">
-                  Phiên dùng một lần có giới hạn thời gian ({durationSec} giây quay).
+                <p className="mt-1 text-[11.5px] leading-snug text-[var(--text-muted)]">
+                  Phiên dùng một lần ({durationSec} giây quay). Tiến trình bước ở
+                  đây chỉ hướng dẫn; máy chủ tự kiểm tra lại độc lập trên video
+                  gốc (không có lưới vẽ đè).
                 </p>
               </div>
               <button
@@ -631,8 +726,10 @@ export function DefendEkycView({
                 videoRef={videoRef}
                 active={cameraReady}
                 visible={showFaceMesh}
+                resetKey={meshResetKey}
                 onFaceCountChange={handleMeshFaceCount}
-                onMeshStatusChange={setMeshStatus}
+                onTelemetryChange={handleMeshTelemetry}
+                onMeshStatusChange={handleMeshStatus}
               />
 
               {!cameraReady && (
@@ -676,47 +773,99 @@ export function DefendEkycView({
               {/* Face placement & live environment warning */}
               {cameraReady && (
                 <div className="pointer-events-none absolute inset-x-4 bottom-4 flex flex-col items-center gap-1.5">
+                  {meshStatus === "error" && (
+                    <span className="border border-[#A8261C] bg-[#A8261C] px-2.5 py-1 text-center text-[11px] font-semibold text-white">
+                      Lỗi tải mô hình lưới khuôn mặt — không thể hướng dẫn trực tiếp
+                    </span>
+                  )}
                   {liveWarnings.brightness === "low" && (
-                    <span className="rounded-full bg-[#8A5A12]/90 px-3 py-1 text-[11px] font-semibold text-white shadow">
-                      Cảnh báo: Thiếu sáng — hãy bật thêm đèn
+                    <span className="border border-[#8A5A12] bg-[#8A5A12] px-2.5 py-1 text-[11px] font-semibold text-white">
+                      Thiếu sáng — hãy bật thêm đèn
                     </span>
                   )}
                   {liveWarnings.brightness === "high" && (
-                    <span className="rounded-full bg-[#8A5A12]/90 px-3 py-1 text-[11px] font-semibold text-white shadow">
-                      Cảnh báo: Quá sáng / ngược sáng
+                    <span className="border border-[#8A5A12] bg-[#8A5A12] px-2.5 py-1 text-[11px] font-semibold text-white">
+                      Quá sáng / ngược sáng
                     </span>
                   )}
                   {liveWarnings.faceCount !== null && liveWarnings.faceCount > 1 && (
-                    <span className="rounded-full bg-[#A8261C]/92 px-3 py-1 text-[11px] font-semibold text-white shadow">
-                      Cảnh báo: Phát hiện {liveWarnings.faceCount} người trong khung!
+                    <span className="border border-[#A8261C] bg-[#A8261C] px-2.5 py-1 text-[11px] font-semibold text-white">
+                      Cảnh báo: Phát hiện {liveWarnings.faceCount} khuôn mặt!
                     </span>
                   )}
-                  {liveWarnings.faceCount === 0 && (
-                    <span className="rounded-full bg-[#8A5A12]/90 px-3 py-1 text-[11px] font-semibold text-white shadow">
-                      Đưa khuôn mặt vào giữa vòng oval
+                  {meshStatus === "ready" && telemetry.faceCount === 0 && (
+                    <span className="border border-[#8A5A12] bg-[#8A5A12] px-2.5 py-1 text-[11px] font-semibold text-white">
+                      Đưa khuôn mặt vào khung
                     </span>
                   )}
+                  {meshStatus === "ready" &&
+                    telemetry.faceCount === 1 &&
+                    telemetry.position === "center" && (
+                      <span className="border border-[#8A5A12] bg-[#8A5A12] px-2.5 py-1 text-[11px] font-semibold text-white">
+                        Căn chỉnh khuôn mặt vào giữa khung
+                      </span>
+                    )}
+                  {meshStatus === "ready" &&
+                    telemetry.faceCount === 1 &&
+                    telemetry.distance === "closer" && (
+                      <span className="border border-[#8A5A12] bg-[#8A5A12] px-2.5 py-1 text-[11px] font-semibold text-white">
+                        Đưa khuôn mặt lại gần hơn
+                      </span>
+                    )}
+                  {meshStatus === "ready" &&
+                    telemetry.faceCount === 1 &&
+                    telemetry.distance === "farther" && (
+                      <span className="border border-[#8A5A12] bg-[#8A5A12] px-2.5 py-1 text-[11px] font-semibold text-white">
+                        Đưa khuôn mặt ra xa hơn
+                      </span>
+                    )}
+                  {meshStatus === "ready" &&
+                    telemetry.faceCount === 1 &&
+                    telemetry.stability === "hold_still" && (
+                      <span className="border border-[#8A5A12] bg-[#8A5A12] px-2.5 py-1 text-[11px] font-semibold text-white">
+                        Giữ yên khuôn mặt
+                      </span>
+                    )}
                 </div>
               )}
             </ScannerOverlay>
+            {meshStatus === "error" && meshError && (
+              <div
+                role="alert"
+                className="mt-3 flex items-start gap-2 border border-[#A8261C] bg-[#A8261C]/10 p-2.5 text-[12px] text-[#A8261C]"
+              >
+                <AlertCircle
+                  className="mt-0.5 h-4 w-4 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>{meshError}</span>
+              </div>
+            )}
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
               <span className="text-[12px] text-[var(--text-secondary)]">
-                Lưới 468 điểm ôm sát mặt:{" "}
-                <strong className="text-[var(--text-primary)]">
+                Lưới điểm mốc khuôn mặt:{" "}
+                <strong
+                  className={
+                    meshStatus === "error"
+                      ? "text-[#A8261C]"
+                      : "text-[var(--text-primary)]"
+                  }
+                >
                   {!cameraReady
                     ? "Chờ camera"
                     : meshStatus === "ready"
-                    ? "Đang bám mặt"
+                    ? "Đang bám mặt (trình duyệt)"
                     : meshStatus === "loading"
                     ? "Đang tải mô hình..."
-                    : "Không khả dụng"}
+                    : "Lỗi tải mô hình"}
                 </strong>
               </span>
               <button
                 type="button"
+                disabled={meshStatus === "error"}
                 onClick={() => setShowFaceMesh((v) => !v)}
                 aria-pressed={showFaceMesh}
-                className="border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-sunken)]"
+                className="border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 py-1 text-[12px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-sunken)] disabled:opacity-50"
               >
                 {showFaceMesh ? "Ẩn lưới khuôn mặt" : "Hiện lưới khuôn mặt"}
               </button>
