@@ -789,6 +789,35 @@ def _analyze_av_sync(
     return round(av_score, 4), spoken_match, transcript, diag
 
 
+def aggregate_ekyc_verdict(
+    layer_results: dict[str, LayerResult],
+) -> tuple[Literal["PASS", "FAKE", "INCONCLUSIVE"], str]:
+    """Aggregate layer statuses into final verdict without exposing numeric thresholds.
+
+    Rule: ONLY a measured layer with status=='fail' may trigger FAKE.
+    Any missing/unmeasured/error/inconclusive layer blocks PASS and yields INCONCLUSIVE
+    when no measured layer explicitly failed.
+    """
+    active_statuses = {
+        k: v.status for k, v in layer_results.items() if v.status != "disabled"
+    }
+    fail_reasons = [v.label for v in layer_results.values() if v.status == "fail"]
+    error_reasons = [v.label for v in layer_results.values() if v.status == "error"]
+    inc_reasons = [
+        v.label for v in layer_results.values() if v.status == "inconclusive"
+    ]
+
+    if fail_reasons:
+        return "FAKE", "Không đạt: " + " ".join(fail_reasons)
+    if error_reasons or inc_reasons:
+        return "INCONCLUSIVE", "Cần kiểm tra lại: " + " ".join(
+            error_reasons + inc_reasons
+        )
+    if active_statuses and all(st == "pass" for st in active_statuses.values()):
+        return "PASS", "Đạt: tất cả các lớp kiểm tra đều hợp lệ."
+    return "INCONCLUSIVE", "Cần kiểm tra lại: chưa đủ bằng chứng để xác nhận."
+
+
 def _pack_layers(layer_map: dict[str, LayerResult]) -> dict[str, dict[str, str]]:
     return {k: {"status": v.status, "label": v.label} for k, v in layer_map.items()}
 
@@ -1191,43 +1220,14 @@ class DefendEngine:
             elif spoken_match is None:
                 layer_results["lip_sync"] = LayerResult("inconclusive", transcript or "Chưa nghe rõ giọng đọc. Vui lòng nói rõ hơn gần micro.")
             elif av_score < _TH_AV_HARD_FAIL:
-                layer_results["lip_sync"] = LayerResult("fail", "Khẩu hình và giọng đọc không khớp.")
+                # Digits matched but correlation unmeasurable/low -> inconclusive rather than hard FAKE
+                layer_results["lip_sync"] = LayerResult("inconclusive", "Độ đồng bộ khẩu hình chưa rõ ràng.")
             elif av_score >= _TH_AV_PASS:
                 layer_results["lip_sync"] = LayerResult("pass", "Khẩu hình và giọng đọc phù hợp.")
             else:
                 layer_results["lip_sync"] = LayerResult("inconclusive", "Độ đồng bộ khẩu hình chưa rõ ràng.")
 
-            # ---------------------------------------------------------------
-            # Final Verdict Aggregation (NO numeric thresholds exposed!)
-            # Any active layer error/fail/inconclusive blocks PASS.
-            # ---------------------------------------------------------------
-            active_statuses = {
-                k: v.status
-                for k, v in layer_results.items()
-                if v.status != "disabled"
-            }
-            fail_reasons = [
-                v.label for v in layer_results.values() if v.status == "fail"
-            ]
-            error_reasons = [
-                v.label for v in layer_results.values() if v.status == "error"
-            ]
-            inc_reasons = [
-                v.label for v in layer_results.values() if v.status == "inconclusive"
-            ]
-
-            if fail_reasons:
-                verdict: Literal["PASS", "FAKE", "INCONCLUSIVE"] = "FAKE"
-                reason = "Không đạt: " + " ".join(fail_reasons)
-            elif error_reasons or inc_reasons:
-                verdict = "INCONCLUSIVE"
-                reason = "Cần kiểm tra lại: " + " ".join(error_reasons + inc_reasons)
-            elif all(st == "pass" for st in active_statuses.values()):
-                verdict = "PASS"
-                reason = "Đạt: tất cả các lớp kiểm tra đều hợp lệ."
-            else:
-                verdict = "INCONCLUSIVE"
-                reason = "Cần kiểm tra lại: chưa đủ bằng chứng để xác nhận."
+            verdict, reason = aggregate_ekyc_verdict(layer_results)
 
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
             _write_dev_score_log(

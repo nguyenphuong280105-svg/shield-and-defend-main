@@ -412,3 +412,33 @@ def test_sface_identity_consistency_aligned_112():
         [(bgr, box), (bgr_flip, box)], [pts5, None]
     )
     assert sim_impostor < _TH_IDENTITY_COS_MIN
+
+
+def test_missing_signals_in_two_layers_with_matched_digits_yields_inconclusive():
+    """Regression test: when 2 layers cannot measure scores (None/error/inconclusive)
+    and digits matched, final verdict MUST be INCONCLUSIVE — NEVER FAKE and NEVER PASS.
+    """
+    from app.defend_engine import LayerResult, aggregate_ekyc_verdict
+
+    layers = {
+        "quality": LayerResult("pass", "Chất lượng hình ảnh đạt yêu cầu."),
+        "anti_spoof": LayerResult("pass", "Không phát hiện ảnh in hoặc màn hình phát lại."),
+        "deepfake": LayerResult("disabled", "Đang tắt qua cấu hình đánh giá."),
+        "challenge": LayerResult("pass", "Đã hoàn thành các thao tác yêu cầu."),
+        "identity": LayerResult("pass", "Cùng một người xuyên suốt video."),
+        "rppg": LayerResult("error", "Không thể phân tích tín hiệu sinh học."),
+        "lip_sync": LayerResult("inconclusive", "Độ đồng bộ khẩu hình chưa rõ ràng."),
+    }
+    verdict, reason = aggregate_ekyc_verdict(layers)
+    assert verdict == "INCONCLUSIVE"
+    assert verdict != "FAKE"
+    assert "cần kiểm tra lại" in reason.lower()
+
+    # Only when a measured layer explicitly has status=='fail' may verdict be FAKE
+    layers_with_fail = dict(layers)
+    layers_with_fail["identity"] = LayerResult(
+        "fail", "Phát hiện khuôn mặt thay đổi trong quá trình quay."
+    )
+    v2, r2 = aggregate_ekyc_verdict(layers_with_fail)
+    assert v2 == "FAKE"
+    assert "không đạt" in r2.lower()
