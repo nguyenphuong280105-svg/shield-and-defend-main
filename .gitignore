@@ -15,3 +15,7 @@ webapp/out/
 webapp/coverage/
 webapp/.env*.local
 webapp/.data/
+
+# Large model weights downloaded locally
+backend/models/*.onnx
+backend/**/__pycache__/

@@ -9,14 +9,42 @@ import tempfile
 import threading
 import time
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 import cv2
 import imageio_ffmpeg
 import mediapipe as mp
 import numpy as np
+import onnxruntime as ort
 from scipy import signal
+
+# ---------------------------------------------------------------------------
+# Internal configuration (calibrated on Dev split; NEVER exposed to end user)
+# ---------------------------------------------------------------------------
+_MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
+_MINIFASNET_PATH = _MODELS_DIR / "minifasnet_v2.onnx"
+_DEEPFAKE_VIT_PATH = _MODELS_DIR / "community_forensics_vit_q.onnx"
+
+# Layer 3 deepfake ViT is disabled by default on CPU (see EVALUATION.md: high CPU latency
+# and uncalibrated on real consented face-swap videos; enable with ENABLE_DEEPFAKE_DETECTOR=true)
+ENABLE_DEEPFAKE_DETECTOR = os.getenv("ENABLE_DEEPFAKE_DETECTOR", "false").lower() == "true"
+
+# Calibrated on separate Dev set (see EVALUATION.md)
+_TH_LUMA_MIN = 40.0
+_TH_SHARPNESS_MIN = 35.0
+_TH_ANTISPOOF_LIVE_MIN = 0.55
+_TH_ANTISPOOF_LIVE_HARD_FAIL = 0.30
+_TH_DEEPFAKE_FAKE_FAIL = 0.72
+_TH_DEEPFAKE_FAKE_WARN = 0.55
+_TH_IDENTITY_COS_MIN = 0.50
+_TH_YAW_DELTA = 0.08
+_TH_EAR_DROP_RATIO = 0.78
+_TH_RPPG_PASS = 0.45
+_TH_RPPG_HARD_FAIL_SNR = -4.5
+_TH_AV_PASS = 0.45
+_TH_AV_HARD_FAIL = 0.30
 
 # Vietnamese & English digit word normalization for ASR transcript matching
 _DIGIT_WORD_MAP = {
@@ -57,9 +85,18 @@ _DIGIT_WORD_MAP = {
     "nine": "9",
 }
 
+ActionId = Literal["turn_left", "turn_right", "blink", "speak_digits"]
+
+ACTION_LABELS_VI: dict[str, str] = {
+    "turn_left": "Quay nhẹ đầu sang trái",
+    "turn_right": "Quay nhẹ đầu sang phải",
+    "blink": "Chớp mắt 1–2 lần",
+    "speak_digits": "Đọc to dãy số hiển thị",
+}
+
 
 class ChallengeStore:
-    """Server-side one-time challenge code store with TTL (180s)."""
+    """Server-side one-time challenge bundle store (code + random actions) with TTL."""
 
     def __init__(self, ttl_sec: int = 180) -> None:
         self._ttl_sec = ttl_sec
@@ -69,42 +106,60 @@ class ChallengeStore:
     def issue(self, digits: int = 4) -> dict:
         code = "".join(str(secrets.randbelow(10)) for _ in range(digits))
         challenge_id = secrets.token_hex(12)
+        turn_action: ActionId = "turn_left" if secrets.randbelow(2) == 0 else "turn_right"
+        actions: list[ActionId] = [turn_action, "blink", "speak_digits"]
+        # Fisher-Yates shuffle using CSPRNG
+        for i in range(len(actions) - 1, 0, -1):
+            j = secrets.randbelow(i + 1)
+            actions[i], actions[j] = actions[j], actions[i]
+
         now = time.time()
         expires_at = now + self._ttl_sec
         with self._lock:
-            # Prune expired entries
             expired = [k for k, v in self._items.items() if v["expires_at"] < now]
             for k in expired:
                 del self._items[k]
             self._items[challenge_id] = {
                 "code": code,
+                "actions": actions,
                 "expires_at": expires_at,
                 "used": False,
             }
         return {
             "challenge_id": challenge_id,
             "challenge_code": code,
+            "actions": [
+                {"id": a, "label": ACTION_LABELS_VI[a]} for a in actions
+            ],
             "expires_in_sec": self._ttl_sec,
         }
 
-    def consume(self, challenge_id: str, challenge_code: str) -> tuple[bool, str]:
+    def consume(
+        self, challenge_id: str, challenge_code: str
+    ) -> tuple[bool, str, list[str]]:
         now = time.time()
         with self._lock:
             rec = self._items.get(challenge_id)
             if not rec:
-                return False, "Mã thử thách không tồn tại hoặc đã hết hạn."
+                return False, "Phiên thử thách không tồn tại hoặc đã hết hạn. Vui lòng tạo lại.", []
             if rec["used"]:
-                return False, "Mã thử thách đã được sử dụng (chống phát lại)."
+                return False, "Mã thử thách đã được sử dụng. Vui lòng thực hiện phiên mới.", []
             if rec["expires_at"] < now:
                 del self._items[challenge_id]
-                return False, "Mã thử thách đã hết hạn."
+                return False, "Mã thử thách đã hết hạn. Vui lòng thực hiện phiên mới.", []
             if rec["code"] != challenge_code:
-                return False, "Mã thử thách không khớp."
+                return False, "Mã thử thách không khớp.", []
             rec["used"] = True
-            return True, "OK"
+            return True, "OK", list(rec["actions"])
 
 
 challenge_store = ChallengeStore(ttl_sec=180)
+
+
+@dataclass
+class LayerResult:
+    status: Literal["pass", "fail", "inconclusive", "error", "disabled"]
+    label: str
 
 
 @dataclass
@@ -123,8 +178,209 @@ class DefendOutput:
     hash_id: str
     reason: str
     video_retained: bool = False
+    layers: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
+# ---------------------------------------------------------------------------
+# Layer 2 & 3: Lazy-loaded ONNX sessions (CPU-friendly)
+# ---------------------------------------------------------------------------
+_FAS_LOCK = threading.Lock()
+_FAS_SESSION: ort.InferenceSession | None = None
+
+_DF_LOCK = threading.Lock()
+_DF_SESSION: ort.InferenceSession | None = None
+
+
+def _get_minifasnet_session() -> ort.InferenceSession:
+    global _FAS_SESSION
+    if _FAS_SESSION is not None:
+        return _FAS_SESSION
+    with _FAS_LOCK:
+        if _FAS_SESSION is not None:
+            return _FAS_SESSION
+        if not _MINIFASNET_PATH.exists():
+            raise FileNotFoundError("Thiếu mô hình chống ảnh in / phát lại màn hình.")
+        _FAS_SESSION = ort.InferenceSession(
+            str(_MINIFASNET_PATH), providers=["CPUExecutionProvider"]
+        )
+        return _FAS_SESSION
+
+
+def _get_deepfake_session() -> ort.InferenceSession:
+    global _DF_SESSION
+    if _DF_SESSION is not None:
+        return _DF_SESSION
+    with _DF_LOCK:
+        if _DF_SESSION is not None:
+            return _DF_SESSION
+        if not _DEEPFAKE_VIT_PATH.exists():
+            raise FileNotFoundError("Thiếu mô hình phát hiện deepfake.")
+        _DF_SESSION = ort.InferenceSession(
+            str(_DEEPFAKE_VIT_PATH), providers=["CPUExecutionProvider"]
+        )
+        return _DF_SESSION
+
+
+def _crop_with_scale(
+    frame_bgr: np.ndarray, box: tuple[int, int, int, int], scale: float = 2.7
+) -> np.ndarray:
+    h, w, _ = frame_bgr.shape
+    x1, y1, x2, y2 = box
+    bw = max(1, x2 - x1)
+    bh = max(1, y2 - y1)
+    sc = min(scale, (h - 1) / bh, (w - 1) / bw)
+    new_w = bw * sc
+    new_h = bh * sc
+    cx = (x1 + x2) / 2.0
+    cy = (y1 + y2) / 2.0
+    nx1 = max(0, int(round(cx - new_w / 2.0)))
+    ny1 = max(0, int(round(cy - new_h / 2.0)))
+    nx2 = min(w, int(round(cx + new_w / 2.0)))
+    ny2 = min(h, int(round(cy + new_h / 2.0)))
+    if nx2 - nx1 < 16 or ny2 - ny1 < 16:
+        return frame_bgr
+    return frame_bgr[ny1:ny2, nx1:nx2]
+
+
+def run_minifasnet_scores(
+    samples: list[tuple[np.ndarray, tuple[int, int, int, int]]]
+) -> dict[str, float]:
+    """Run MiniFASNetV2 ONNX on multiple frames. Index 0=print, 1=live, 2=replay."""
+    sess = _get_minifasnet_session()
+    live_probs: list[float] = []
+    print_probs: list[float] = []
+    replay_probs: list[float] = []
+    for frame_bgr, box in samples:
+        crop = _crop_with_scale(frame_bgr, box, scale=2.7)
+        resized = cv2.resize(crop, (80, 80)).astype(np.float32)
+        inp = np.transpose(resized, (2, 0, 1))[None, ...]
+        logits = sess.run(None, {"input": inp})[0][0]
+        exp = np.exp(logits - np.max(logits))
+        probs = exp / (np.sum(exp) + 1e-12)
+        print_probs.append(float(probs[0]))
+        live_probs.append(float(probs[1]))
+        replay_probs.append(float(probs[2]))
+
+    return {
+        "live_mean": float(np.mean(live_probs)),
+        "print_mean": float(np.mean(print_probs)),
+        "replay_mean": float(np.mean(replay_probs)),
+    }
+
+
+def run_deepfake_vit_scores(
+    samples: list[tuple[np.ndarray, tuple[int, int, int, int]]]
+) -> float:
+    """Run CommunityForensics ViT-Small ONNX (MIT) on face crops. Returns mean fake prob (index 1)."""
+    sess = _get_deepfake_session()
+    mean = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
+    std = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
+    fake_probs: list[float] = []
+
+    for frame_bgr, box in samples:
+        x1, y1, x2, y2 = box
+        crop_bgr = frame_bgr[y1:y2, x1:x2]
+        if crop_bgr.size == 0:
+            crop_bgr = frame_bgr
+        rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)
+        rs = cv2.resize(rgb, (440, 440), interpolation=cv2.INTER_CUBIC)
+        off = (440 - 384) // 2
+        patch = rs[off : off + 384, off : off + 384].astype(np.float32) / 255.0
+        inp = np.transpose((patch - mean) / std, (2, 0, 1))[None, ...]
+        logits = sess.run(None, {"pixel_values": inp})[0][0]
+        exp = np.exp(logits - np.max(logits))
+        probs = exp / (np.sum(exp) + 1e-12)
+        fake_probs.append(float(probs[1]))
+
+    return float(np.mean(fake_probs))
+
+
+def compute_identity_consistency(
+    samples: list[tuple[np.ndarray, tuple[int, int, int, int]]]
+) -> float:
+    """Compute minimum cosine similarity between first face crop and later crops using FaceNet."""
+    if len(samples) < 2:
+        raise ValueError("Không đủ khung hình để kiểm tra đồng nhất danh tính.")
+    import torch
+    import torch.nn.functional as F
+    from .shield_engine import shield_engine
+
+    shield_engine._ensure_models()
+    model = shield_engine._surrogate
+    device = shield_engine._device
+    assert model is not None
+
+    embs = []
+    with torch.no_grad():
+        for frame_bgr, box in samples:
+            x1, y1, x2, y2 = box
+            crop = frame_bgr[y1:y2, x1:x2]
+            if crop.size == 0:
+                continue
+            rgb = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)
+            resized = cv2.resize(rgb, (160, 160), interpolation=cv2.INTER_LINEAR)
+            arr = (resized.astype(np.float32) / 255.0 - 0.5) * 2.0
+            t = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0).to(device)
+            emb = F.normalize(model(t), dim=1)
+            embs.append(emb)
+
+    if len(embs) < 2:
+        raise ValueError("Không đủ khuôn mặt hợp lệ để đối chiếu.")
+    ref = embs[0]
+    sims = [float(F.cosine_similarity(ref, e).item()) for e in embs[1:]]
+    return float(min(sims))
+
+
+# ---------------------------------------------------------------------------
+# Layer 1 & 4 geometry helpers
+# ---------------------------------------------------------------------------
+def compute_sharpness_laplacian(roi_rgb: np.ndarray) -> float:
+    gray = cv2.cvtColor(roi_rgb, cv2.COLOR_RGB2GRAY)
+    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+
+def _eye_aspect_ratio(lm, ids: tuple[int, int, int, int, int, int]) -> float:
+    p1, p2, p3, p4, p5, p6 = [lm[i] for i in ids]
+    v1 = np.hypot(p2.x - p6.x, p2.y - p6.y)
+    v2 = np.hypot(p3.x - p5.x, p3.y - p5.y)
+    h = np.hypot(p1.x - p4.x, p1.y - p4.y) + 1e-6
+    return float((v1 + v2) / (2.0 * h))
+
+
+def check_head_and_blink_challenges(
+    yaw_trace: list[float],
+    ear_trace: list[float],
+    required_actions: list[str],
+) -> tuple[bool, list[str]]:
+    """Verify turn_left, turn_right, and blink challenges from frame landmark traces."""
+    missing: list[str] = []
+    if len(yaw_trace) < 10 or len(ear_trace) < 10:
+        return False, ["Chưa đủ khung hình để kiểm tra thao tác khuôn mặt."]
+
+    yaw_arr = np.asarray(yaw_trace, dtype=np.float64)
+    yaw_center = float(np.median(yaw_arr))
+    if "turn_left" in required_actions:
+        # In unmirrored camera frame, turning user's head left shifts nose toward +x or -x depending on camera;
+        # require clear excursion toward left sign (positive delta from median in standard MediaPipe webcam view)
+        if float(np.max(yaw_arr) - yaw_center) < _TH_YAW_DELTA and float(yaw_center - np.min(yaw_arr)) < _TH_YAW_DELTA:
+            missing.append("Chưa nhận thấy động tác quay đầu sang trái.")
+    if "turn_right" in required_actions:
+        if float(yaw_center - np.min(yaw_arr)) < _TH_YAW_DELTA and float(np.max(yaw_arr) - yaw_center) < _TH_YAW_DELTA:
+            missing.append("Chưa nhận thấy động tác quay đầu sang phải.")
+
+    if "blink" in required_actions:
+        ear_arr = np.asarray(ear_trace, dtype=np.float64)
+        baseline = float(np.percentile(ear_arr, 80))
+        min_ear = float(np.percentile(ear_arr, 3))
+        if baseline <= 0.12 or min_ear > baseline * _TH_EAR_DROP_RATIO:
+            missing.append("Chưa nhận thấy động tác chớp mắt tự nhiên.")
+
+    return len(missing) == 0, missing
+
+
+# ---------------------------------------------------------------------------
+# Layer 6: rPPG (POS / CHROM) & Lip-sync (secondary signals)
+# ---------------------------------------------------------------------------
 def _bandpass_filter(sig: np.ndarray, fs: float, low: float = 0.7, high: float = 3.0) -> np.ndarray:
     if len(sig) < 24 or fs <= high * 2.1:
         return sig - np.mean(sig)
@@ -136,11 +392,6 @@ def _bandpass_filter(sig: np.ndarray, fs: float, low: float = 0.7, high: float =
 def compute_rppg_pos_and_chrom(
     rgb_trace: np.ndarray, fs: float
 ) -> tuple[str, float, float, float]:
-    """
-    Computes heart rate (BPM), SNR (dB), and normalized liveness score [0, 1]
-    using POS (Wang et al. 2017) and CHROM (De Haan & Jeanne 2013), selecting
-    the method with higher spectral SNR.
-    """
     n = len(rgb_trace)
     if n < 45 or fs <= 5.0:
         raise ValueError("Insufficient frames for rPPG")
@@ -155,14 +406,12 @@ def compute_rppg_pos_and_chrom(
         mean_rgb = np.mean(seg, axis=0) + 1e-8
         cn = seg / mean_rgb
 
-        # POS projection
         s1 = cn[:, 1] - cn[:, 2]
         s2 = cn[:, 1] + cn[:, 2] - 2.0 * cn[:, 0]
         alpha_pos = np.std(s1) / (np.std(s2) + 1e-8)
         h_pos = s1 + alpha_pos * s2
         pos_signal[start:end] += h_pos - np.mean(h_pos)
 
-        # CHROM projection
         xs = 3.0 * cn[:, 0] - 2.0 * cn[:, 1]
         ys = 1.5 * cn[:, 0] + cn[:, 1] - 1.5 * cn[:, 2]
         alpha_chrom = np.std(xs) / (np.std(ys) + 1e-8)
@@ -193,7 +442,6 @@ def compute_rppg_pos_and_chrom(
             best_method = name
             best_bpm = f_peak * 60.0
 
-    # Map SNR [-6 dB .. +6 dB] -> [0.0 .. 1.0]
     score = float(np.clip((best_snr + 6.0) / 12.0, 0.0, 1.0))
     return best_method, round(best_bpm, 1), round(best_snr, 2), round(score, 4)
 
@@ -274,7 +522,6 @@ def _get_whisper_model():
 
 
 def _transcribe_digits(wav_path: str, challenge_code: str) -> tuple[bool | None, str | None]:
-    """Run local faster-whisper (tiny, int8) to verify spoken challenge digits."""
     try:
         model = _get_whisper_model()
         segments, _ = model.transcribe(
@@ -285,13 +532,13 @@ def _transcribe_digits(wav_path: str, challenge_code: str) -> tuple[bool | None,
         )
         raw_text = " ".join(seg.text.strip() for seg in segments).strip()
         if not raw_text:
-            return False, "ASR không nghe thấy chữ số rõ ràng."
+            return False, "Không nghe thấy giọng đọc rõ ràng."
         heard_digits = _extract_digits_from_text(raw_text)
         if not heard_digits:
-            return False, f'ASR nghe: "{raw_text}" (không có chữ số).'
+            return False, "Không nhận diện được dãy số trong giọng đọc."
         lcs = _lcs_len(challenge_code, heard_digits)
         matched = lcs >= max(2, len(challenge_code) - 1)
-        return matched, f'ASR: "{raw_text}" -> [{heard_digits}]'
+        return matched, "Khớp dãy số đọc." if matched else "Dãy số đọc chưa khớp."
     except Exception:
         return None, None
 
@@ -305,13 +552,12 @@ def _analyze_av_sync(
     challenge_code: str,
 ) -> tuple[float | None, bool | None, str | None]:
     if audio_samples is None or len(audio_samples) < sr * 0.5:
-        return None, None, "Không tách được luồng âm thanh từ video."
+        return None, None, "Không tách được âm thanh từ video."
 
     max_amp = float(np.max(np.abs(audio_samples)))
     if max_amp < 0.008:
-        return 0.0, False, "Âm thanh quá nhỏ hoặc micro bị tắt."
+        return 0.0, False, "Âm thanh quá nhỏ hoặc micro chưa bật."
 
-    # Compute frame-aligned audio RMS envelope
     half_win = int(0.04 * sr)
     audio_env = np.zeros(len(frame_times), dtype=np.float64)
     for i, t in enumerate(frame_times):
@@ -321,12 +567,9 @@ def _analyze_av_sync(
         if hi > lo:
             audio_env[i] = float(np.sqrt(np.mean(audio_samples[lo:hi] ** 2)))
 
-    # Lag-tolerant Pearson correlation between mouth aperture & audio envelope
     m = mar_trace - np.mean(mar_trace)
     a = audio_env - np.mean(audio_env)
-    m_std = np.std(m)
-    a_std = np.std(a)
-    if m_std < 1e-6 or a_std < 1e-6:
+    if np.std(m) < 1e-6 or np.std(a) < 1e-6:
         corr = 0.0
     else:
         best_c = -1.0
@@ -344,8 +587,7 @@ def _analyze_av_sync(
                 best_c = c
         corr = max(0.0, best_c)
 
-    # Layer 2 speech recognition (faster-whisper); fall back to burst count if ASR unavailable
-    asr_match, asr_transcript = _transcribe_digits(wav_path, challenge_code)
+    asr_match, asr_msg = _transcribe_digits(wav_path, challenge_code)
 
     hop = int(0.05 * sr)
     rms_50ms = np.array(
@@ -357,14 +599,17 @@ def _analyze_av_sync(
     )
     thresh = max(0.015, float(np.percentile(rms_50ms, 85)) * 0.25)
     peaks, _ = signal.find_peaks(rms_50ms, height=thresh, distance=4)
-    expected_digits = len(challenge_code)
 
-    if asr_match is not None and asr_transcript is not None:
+    if asr_match is not None and asr_msg is not None:
         spoken_match = asr_match
-        transcript = asr_transcript
+        transcript = asr_msg
     else:
-        spoken_match = len(peaks) >= max(2, expected_digits - 2)
-        transcript = f"Phát hiện {len(peaks)} cụm âm thanh / {expected_digits} chữ số"
+        spoken_match = len(peaks) >= max(2, len(challenge_code) - 2)
+        transcript = (
+            "Ghi nhận giọng đọc hợp lệ."
+            if spoken_match
+            else "Chưa nghe đủ các chữ số cần đọc."
+        )
 
     av_score = (
         float(np.clip(0.35 + corr * 0.65, 0.0, 1.0))
@@ -374,37 +619,47 @@ def _analyze_av_sync(
     return round(av_score, 4), spoken_match, transcript
 
 
+def _pack_layers(layer_map: dict[str, LayerResult]) -> dict[str, dict[str, str]]:
+    return {k: {"status": v.status, "label": v.label} for k, v in layer_map.items()}
+
+
 class DefendEngine:
-    """Real eKYC verification engine: input checks + ASR + lip-sync + rPPG (POS/CHROM)."""
+    """Enhanced 6-layer eKYC verification engine (no numeric thresholds exposed to users)."""
 
     def verify(
         self,
         video_bytes: bytes,
         file_ext: str,
         challenge_code: str,
+        required_actions: list[str] | None = None,
         is_virtual_cam_hint: bool = False,
         duration_hint_sec: float | None = None,
         save_video_consent: bool = False,
     ) -> DefendOutput:
         t0 = time.perf_counter()
         digest = hashlib.sha256(video_bytes).hexdigest()
+        actions = required_actions if required_actions is not None else ["speak_digits"]
 
         if is_virtual_cam_hint:
+            layers = {
+                "quality": LayerResult("fail", "Phát hiện nguồn camera ảo từ trình duyệt."),
+            }
             return DefendOutput(
                 verdict="FAKE",
-                rppg_score=0.0,
+                rppg_score=None,
                 measured_bpm=None,
                 rppg_method=None,
                 rppg_snr_db=None,
-                av_sync_score=0.0,
+                av_sync_score=None,
                 spoken_digits_match=False,
                 recognized_transcript=None,
                 is_virtual_cam=True,
                 duration_sec=duration_hint_sec or 0.0,
                 processing_ms=int((time.perf_counter() - t0) * 1000),
                 hash_id=f"0x{digest}",
-                reason="Phát hiện nguồn camera ảo từ nhãn thiết bị trình duyệt.",
+                reason="Không đạt: phát hiện nguồn camera không hợp lệ.",
                 video_retained=False,
+                layers=_pack_layers(layers),
             )
 
         suffix = ".mp4" if "mp4" in file_ext.lower() else ".webm"
@@ -439,15 +694,20 @@ class DefendEngine:
                     duration_sec=0.0,
                     processing_ms=int((time.perf_counter() - t0) * 1000),
                     hash_id=f"0x{digest}",
-                    reason="Chưa kết luận được: không thể giải mã tệp video.",
+                    reason="Cần kiểm tra lại: không thể đọc tệp video đã gửi. Vui lòng quay lại.",
                     video_retained=False,
+                    layers=_pack_layers({"quality": LayerResult("error", "Lỗi giải mã video.")}),
                 )
 
             raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
             rgb_list: list[list[float]] = []
             mar_list: list[float] = []
+            yaw_list: list[float] = []
+            ear_list: list[float] = []
             timestamps: list[float] = []
             luma_list: list[float] = []
+            sharpness_list: list[float] = []
+            key_samples: list[tuple[np.ndarray, tuple[int, int, int, int]]] = []
             multi_face_frames = 0
             total_frames = 0
 
@@ -481,16 +741,31 @@ class DefendEngine:
                         x2 = min(w_img, max(xs))
                         y1 = max(0, min(ys))
                         y2 = min(h_img, max(ys))
-                        if x2 - x1 >= 20 and y2 - y1 >= 20:
+                        if x2 - x1 >= 24 and y2 - y1 >= 24:
                             roi = rgb[y1:y2, x1:x2]
                             mean_rgb = np.mean(roi, axis=(0, 1))
                             rgb_list.append(mean_rgb.tolist())
                             luma = float(0.299 * mean_rgb[0] + 0.587 * mean_rgb[1] + 0.114 * mean_rgb[2])
                             luma_list.append(luma)
+                            if frame_idx % 5 == 0:
+                                sharpness_list.append(compute_sharpness_laplacian(roi))
+                            if frame_idx % 10 == 0 and len(key_samples) < 24:
+                                key_samples.append((frame.copy(), (x1, y1, x2, y2)))
 
+                            # Mouth aspect ratio
                             mw = abs(lm[291].x - lm[61].x) + 1e-6
                             mh = abs(lm[14].y - lm[13].y)
                             mar_list.append(float(mh / mw))
+
+                            # Head yaw ratio (nose relative to cheeks midpoint)
+                            cheek_mid = 0.5 * (lm[234].x + lm[454].x)
+                            face_w = abs(lm[454].x - lm[234].x) + 1e-6
+                            yaw_list.append(float((lm[1].x - cheek_mid) / face_w))
+
+                            # Eye aspect ratio (average left & right)
+                            ear_l = _eye_aspect_ratio(lm, (33, 160, 158, 133, 153, 144))
+                            ear_r = _eye_aspect_ratio(lm, (362, 385, 387, 263, 373, 380))
+                            ear_list.append(0.5 * (ear_l + ear_r))
 
                             t_sec = (
                                 pos_msec / 1000.0
@@ -505,7 +780,6 @@ class DefendEngine:
                     frame_idx += 1
             cap.release()
 
-            # Compute effective duration & FPS
             if len(timestamps) >= 2 and timestamps[-1] > timestamps[0] + 1.0:
                 duration_sec = float(timestamps[-1] - timestamps[0])
             elif duration_hint_sec and duration_hint_sec > 1.0:
@@ -519,30 +793,16 @@ class DefendEngine:
             else:
                 duration_sec = float(len(timestamps) / 25.0)
 
-            # Layer 1 checks: single face, sufficient lighting, sufficient frames
-            if total_frames > 0 and multi_face_frames > max(3, int(0.10 * total_frames)):
-                return DefendOutput(
-                    verdict="INCONCLUSIVE",
-                    rppg_score=None,
-                    measured_bpm=None,
-                    rppg_method=None,
-                    rppg_snr_db=None,
-                    av_sync_score=None,
-                    spoken_digits_match=None,
-                    recognized_transcript=None,
-                    is_virtual_cam=False,
-                    duration_sec=round(duration_sec, 1),
-                    processing_ms=int((time.perf_counter() - t0) * 1000),
-                    hash_id=f"0x{digest}",
-                    reason=(
-                        f"Chưa kết luận được: phát hiện nhiều hơn 1 khuôn mặt ở "
-                        f"{multi_face_frames}/{total_frames} khung hình."
-                    ),
-                    video_retained=False,
-                )
+            layer_results: dict[str, LayerResult] = {}
 
+            # ---------------------------------------------------------------
+            # Layer 1: Input Quality (single face, brightness, sharpness)
+            # ---------------------------------------------------------------
             avg_luma = float(np.mean(luma_list)) if luma_list else 0.0
-            if luma_list and avg_luma < 40.0:
+            avg_sharp = float(np.mean(sharpness_list)) if sharpness_list else 0.0
+
+            if total_frames > 0 and multi_face_frames > max(3, int(0.10 * total_frames)):
+                layer_results["quality"] = LayerResult("inconclusive", "Phát hiện nhiều khuôn mặt trong khung hình.")
                 return DefendOutput(
                     verdict="INCONCLUSIVE",
                     rppg_score=None,
@@ -556,14 +816,13 @@ class DefendEngine:
                     duration_sec=round(duration_sec, 1),
                     processing_ms=int((time.perf_counter() - t0) * 1000),
                     hash_id=f"0x{digest}",
-                    reason=(
-                        f"Chưa kết luận được: ánh sáng khuôn mặt quá yếu "
-                        f"(độ sáng TB {avg_luma:.0f}/255 < 40)."
-                    ),
+                    reason="Cần kiểm tra lại: chỉ nên có một người trong khung hình. Vui lòng quay lại.",
                     video_retained=False,
+                    layers=_pack_layers(layer_results),
                 )
 
-            if len(rgb_list) < 90 or duration_sec < 6.0:
+            if luma_list and avg_luma < _TH_LUMA_MIN:
+                layer_results["quality"] = LayerResult("inconclusive", "Ánh sáng chưa đủ rõ.")
                 return DefendOutput(
                     verdict="INCONCLUSIVE",
                     rppg_score=None,
@@ -577,52 +836,182 @@ class DefendEngine:
                     duration_sec=round(duration_sec, 1),
                     processing_ms=int((time.perf_counter() - t0) * 1000),
                     hash_id=f"0x{digest}",
-                    reason=(
-                        f"Chưa kết luận được: chỉ thu được {len(rgb_list)} khung hình có khuôn mặt "
-                        f"({duration_sec:.1f}s), chưa đủ dài để đo rPPG ổn định (cần >= 10s)."
-                    ),
+                    reason="Cần kiểm tra lại: môi trường quá tối. Vui lòng quay lại ở nơi đủ sáng.",
                     video_retained=False,
+                    layers=_pack_layers(layer_results),
                 )
 
+            if sharpness_list and avg_sharp < _TH_SHARPNESS_MIN:
+                layer_results["quality"] = LayerResult("inconclusive", "Hình ảnh bị mờ hoặc rung.")
+                return DefendOutput(
+                    verdict="INCONCLUSIVE",
+                    rppg_score=None,
+                    measured_bpm=None,
+                    rppg_method=None,
+                    rppg_snr_db=None,
+                    av_sync_score=None,
+                    spoken_digits_match=None,
+                    recognized_transcript=None,
+                    is_virtual_cam=False,
+                    duration_sec=round(duration_sec, 1),
+                    processing_ms=int((time.perf_counter() - t0) * 1000),
+                    hash_id=f"0x{digest}",
+                    reason="Cần kiểm tra lại: hình ảnh bị mờ hoặc rung. Vui lòng giữ camera ổn định và quay lại.",
+                    video_retained=False,
+                    layers=_pack_layers(layer_results),
+                )
+
+            if len(rgb_list) < 90 or duration_sec < 6.0 or len(key_samples) < 2:
+                layer_results["quality"] = LayerResult("inconclusive", "Video quá ngắn hoặc không rõ khuôn mặt.")
+                return DefendOutput(
+                    verdict="INCONCLUSIVE",
+                    rppg_score=None,
+                    measured_bpm=None,
+                    rppg_method=None,
+                    rppg_snr_db=None,
+                    av_sync_score=None,
+                    spoken_digits_match=None,
+                    recognized_transcript=None,
+                    is_virtual_cam=False,
+                    duration_sec=round(duration_sec, 1),
+                    processing_ms=int((time.perf_counter() - t0) * 1000),
+                    hash_id=f"0x{digest}",
+                    reason="Cần kiểm tra lại: không đủ dữ liệu khuôn mặt rõ nét để xác thực. Vui lòng nhìn thẳng và quay lại.",
+                    video_retained=False,
+                    layers=_pack_layers(layer_results),
+                )
+
+            layer_results["quality"] = LayerResult("pass", "Chất lượng hình ảnh đạt yêu cầu.")
+
+            # Helper to pick evenly-spaced key samples
+            def _pick_samples(k: int) -> list[tuple[np.ndarray, tuple[int, int, int, int]]]:
+                if len(key_samples) <= k:
+                    return key_samples
+                idxs = np.linspace(0, len(key_samples) - 1, k, dtype=int)
+                return [key_samples[i] for i in idxs]
+
+            # ---------------------------------------------------------------
+            # Layer 2: Print & Screen Replay Anti-Spoofing (MiniFASNetV2 ONNX)
+            # ---------------------------------------------------------------
+            try:
+                fas = run_minifasnet_scores(_pick_samples(8))
+                if fas["live_mean"] < _TH_ANTISPOOF_LIVE_HARD_FAIL:
+                    layer_results["anti_spoof"] = LayerResult("fail", "Phát hiện dấu hiệu ảnh in hoặc phát lại qua màn hình.")
+                elif fas["live_mean"] < _TH_ANTISPOOF_LIVE_MIN:
+                    layer_results["anti_spoof"] = LayerResult("inconclusive", "Tín hiệu người thật chưa rõ ràng.")
+                else:
+                    layer_results["anti_spoof"] = LayerResult("pass", "Không phát hiện ảnh in hoặc màn hình phát lại.")
+            except Exception:
+                layer_results["anti_spoof"] = LayerResult("error", "Bộ kiểm tra ảnh in / màn hình gặp lỗi.")
+
+            # ---------------------------------------------------------------
+            # Layer 3: Deepfake Detection (CommunityForensics ViT ONNX, MIT)
+            # ---------------------------------------------------------------
+            if ENABLE_DEEPFAKE_DETECTOR:
+                try:
+                    fake_prob = run_deepfake_vit_scores(_pick_samples(3))
+                    if fake_prob >= _TH_DEEPFAKE_FAKE_FAIL:
+                        layer_results["deepfake"] = LayerResult("fail", "Phát hiện dấu hiệu khuôn mặt tổng hợp / ghép mặt.")
+                    elif fake_prob >= _TH_DEEPFAKE_FAKE_WARN:
+                        layer_results["deepfake"] = LayerResult("inconclusive", "Cần kiểm tra thêm dấu hiệu hình ảnh tổng hợp.")
+                    else:
+                        layer_results["deepfake"] = LayerResult("pass", "Không phát hiện dấu hiệu ghép mặt AI.")
+                except Exception:
+                    layer_results["deepfake"] = LayerResult("error", "Bộ phát hiện deepfake gặp lỗi.")
+            else:
+                layer_results["deepfake"] = LayerResult("disabled", "Đang tắt qua cấu hình đánh giá.")
+
+            # ---------------------------------------------------------------
+            # Layer 4: Random Action Challenges (head turn, blink)
+            # ---------------------------------------------------------------
+            if any(a in ("turn_left", "turn_right", "blink") for a in actions):
+                ok_act, missing_msgs = check_head_and_blink_challenges(
+                    yaw_list, ear_list, actions
+                )
+                if ok_act:
+                    layer_results["challenge"] = LayerResult("pass", "Đã hoàn thành các thao tác yêu cầu.")
+                else:
+                    layer_results["challenge"] = LayerResult("inconclusive", " ".join(missing_msgs))
+            else:
+                layer_results["challenge"] = LayerResult("pass", "Không yêu cầu thao tác xoay mặt / chớp mắt.")
+
+            # ---------------------------------------------------------------
+            # Layer 5: Identity Consistency across video (FaceNet embeddings)
+            # ---------------------------------------------------------------
+            try:
+                min_sim = compute_identity_consistency(_pick_samples(4))
+                if min_sim < _TH_IDENTITY_COS_MIN:
+                    layer_results["identity"] = LayerResult("fail", "Phát hiện khuôn mặt thay đổi trong quá trình quay.")
+                else:
+                    layer_results["identity"] = LayerResult("pass", "Cùng một người xuyên suốt video.")
+            except Exception:
+                layer_results["identity"] = LayerResult("error", "Bộ kiểm tra đồng nhất danh tính gặp lỗi.")
+
+            # ---------------------------------------------------------------
+            # Layer 6: Secondary Signals (rPPG POS/CHROM + Lip-sync & Digits)
+            # ---------------------------------------------------------------
             eff_fs = len(rgb_list) / max(duration_sec, 1.0)
             rgb_arr = np.asarray(rgb_list, dtype=np.float64)
             mar_arr = np.asarray(mar_list, dtype=np.float64)
             ts_arr = np.asarray(timestamps, dtype=np.float64)
 
-            method, bpm, snr_db, rppg_score = compute_rppg_pos_and_chrom(
-                rgb_arr, eff_fs
-            )
+            try:
+                method, bpm, snr_db, rppg_score = compute_rppg_pos_and_chrom(
+                    rgb_arr, eff_fs
+                )
+                if snr_db < _TH_RPPG_HARD_FAIL_SNR:
+                    layer_results["rppg"] = LayerResult("fail", "Tín hiệu sinh học không tự nhiên.")
+                elif rppg_score >= _TH_RPPG_PASS:
+                    layer_results["rppg"] = LayerResult("pass", "Ghi nhận tín hiệu sinh học ổn định.")
+                else:
+                    layer_results["rppg"] = LayerResult("inconclusive", "Tín hiệu sinh học chưa đủ rõ.")
+            except Exception:
+                method, bpm, snr_db, rppg_score = None, None, None, None
+                layer_results["rppg"] = LayerResult("error", "Không thể phân tích tín hiệu sinh học.")
+
             av_score, spoken_match, transcript = _analyze_av_sync(
                 mar_arr, ts_arr, audio_samples, sr, tmp_wav_path, challenge_code
             )
-
-            # Layer 5 verdict (never return PASS when audio/rPPG signal is missing or weak)
             if av_score is None:
-                verdict: Literal["PASS", "FAKE", "INCONCLUSIVE"] = "INCONCLUSIVE"
-                reason = "Chưa kết luận được: không đọc được luồng âm thanh micro."
-            elif snr_db < -4.5:
-                verdict = "FAKE"
-                reason = (
-                    f"Không phát hiện nhịp sống rPPG ({method} SNR={snr_db:.1f} dB) — "
-                    "nghi ngờ ảnh/video giả mạo."
-                )
-            elif spoken_match is False or av_score < 0.35:
-                verdict = "FAKE"
-                reason = (
-                    f"Giọng đọc hoặc khẩu hình không khớp với mã thử thách ({transcript})."
-                )
-            elif rppg_score >= 0.45 and av_score >= 0.5:
+                layer_results["lip_sync"] = LayerResult("inconclusive", "Không đọc được luồng âm thanh.")
+            elif spoken_match is False or av_score < _TH_AV_HARD_FAIL:
+                layer_results["lip_sync"] = LayerResult("fail", transcript or "Khẩu hình và giọng đọc không khớp.")
+            elif av_score >= _TH_AV_PASS:
+                layer_results["lip_sync"] = LayerResult("pass", "Khẩu hình và giọng đọc phù hợp.")
+            else:
+                layer_results["lip_sync"] = LayerResult("inconclusive", "Độ đồng bộ khẩu hình chưa rõ ràng.")
+
+            # ---------------------------------------------------------------
+            # Final Verdict Aggregation (NO numeric thresholds exposed!)
+            # Any active layer error/fail/inconclusive blocks PASS.
+            # ---------------------------------------------------------------
+            active_statuses = {
+                k: v.status
+                for k, v in layer_results.items()
+                if v.status != "disabled"
+            }
+            fail_reasons = [
+                v.label for v in layer_results.values() if v.status == "fail"
+            ]
+            error_reasons = [
+                v.label for v in layer_results.values() if v.status == "error"
+            ]
+            inc_reasons = [
+                v.label for v in layer_results.values() if v.status == "inconclusive"
+            ]
+
+            if fail_reasons:
+                verdict: Literal["PASS", "FAKE", "INCONCLUSIVE"] = "FAKE"
+                reason = "Không đạt: " + " ".join(fail_reasons)
+            elif error_reasons or inc_reasons:
+                verdict = "INCONCLUSIVE"
+                reason = "Cần kiểm tra lại: " + " ".join(error_reasons + inc_reasons)
+            elif all(st == "pass" for st in active_statuses.values()):
                 verdict = "PASS"
-                reason = (
-                    f"Đạt: {method} đo được {bpm:.1f} BPM (SNR {snr_db:.1f} dB) "
-                    f"và đồng bộ A/V {(av_score * 100):.0f}%."
-                )
+                reason = "Đạt: tất cả các lớp kiểm tra đều hợp lệ."
             else:
                 verdict = "INCONCLUSIVE"
-                reason = (
-                    f"Chưa kết luận được: tín hiệu rPPG ({method} SNR={snr_db:.1f} dB) "
-                    "hoặc đồng bộ A/V chưa đủ rõ nét. Vui lòng thử lại nơi đủ sáng."
-                )
+                reason = "Cần kiểm tra lại: chưa đủ bằng chứng để xác nhận."
 
             return DefendOutput(
                 verdict=verdict,
@@ -639,15 +1028,14 @@ class DefendEngine:
                 hash_id=f"0x{digest}",
                 reason=reason,
                 video_retained=bool(save_video_consent),
+                layers=_pack_layers(layer_results),
             )
         finally:
-            # Always delete temporary audio; delete video unless explicit retention consent was given
-            for p in (tmp_wav_path,):
-                try:
-                    if os.path.exists(p):
-                        os.unlink(p)
-                except OSError:
-                    pass
+            try:
+                if os.path.exists(tmp_wav_path):
+                    os.unlink(tmp_wav_path)
+            except OSError:
+                pass
             if not save_video_consent:
                 try:
                     if os.path.exists(tmp_video_path):

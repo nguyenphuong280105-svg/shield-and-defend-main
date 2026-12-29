@@ -296,6 +296,10 @@ export async function POST(request: NextRequest) {
       challengeCode,
       createdAt,
       isSimulated: false,
+      layers:
+        payload.layers && typeof payload.layers === "object"
+          ? (payload.layers as Record<string, { status: string; label: string }>)
+          : undefined,
     };
 
     const auditStatus =

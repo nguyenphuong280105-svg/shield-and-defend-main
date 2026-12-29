@@ -391,35 +391,66 @@ function VerificationBody({
 
       {result.hashId && <HashIdCard hashId={result.hashId} />}
 
-      {/* Explainability Breakdown */}
-      <div className="paper-card p-4 space-y-2">
+      {/* Explainability Breakdown (no internal numeric thresholds exposed) */}
+      <div className="paper-card p-4 space-y-2.5">
         <div className="text-[13.5px] font-bold text-[var(--text-primary)]">
-          Giải thích quyết định chi tiết
+          Chi tiết các lớp kiểm tra
         </div>
-        <ul className="space-y-1.5 text-[12.5px] text-[var(--text-secondary)]">
-          <li>
-            • <strong>Nhịp sống rPPG:</strong>{" "}
-            {result.rppgScore == null
-              ? "Chưa đo được (video quá ngắn, lỗi máy chủ hoặc đang mô phỏng)."
-              : result.rppgScore >= 0.45
-              ? `Đạt ngưỡng (${result.rppgMethod ?? "POS/CHROM"} đo ${result.measuredBpm?.toFixed(1) ?? "--"} BPM, SNR ${result.rppgSnrDb?.toFixed(1) ?? "--"} dB).`
-              : `Không đạt ngưỡng (SNR ${result.rppgSnrDb?.toFixed(1) ?? "--"} dB — thiếu tín hiệu mạch máu).`}
-          </li>
-          <li>
-            • <strong>Khẩu hình &amp; Giọng đọc:</strong>{" "}
-            {result.avSyncScore == null
-              ? "Chưa đo được luồng âm thanh."
-              : result.spokenDigitsMatch === false
-              ? `Không khớp số đọc (${result.recognizedTranscript ?? "âm lượng nhỏ"}).`
-              : `Tương quan khẩu hình ${(result.avSyncScore * 100).toFixed(0)}% (${result.recognizedTranscript ?? "đạt"}).`}
-          </li>
-          <li>
-            • <strong>Thiết bị camera:</strong>{" "}
-            {result.isVirtualCam
-              ? "Cảnh báo phát hiện tên thiết bị thuộc nhóm camera ảo."
-              : "Chưa hỗ trợ phát hiện camera ảo đáng tin cậy (chỉ kiểm tra từ khóa tên thiết bị)."}
-          </li>
-        </ul>
+        {result.layers && Object.keys(result.layers).length > 0 ? (
+          <ul className="space-y-1.5 text-[12.5px] text-[var(--text-secondary)]">
+            {[
+              ["quality", "Chất lượng đầu vào"],
+              ["anti_spoof", "Chống ảnh in & màn hình"],
+              ["deepfake", "Phát hiện ghép mặt AI"],
+              ["challenge", "Thử thách ngẫu nhiên"],
+              ["identity", "Đồng nhất danh tính"],
+              ["rppg", "Nhịp sống (tín hiệu phụ)"],
+              ["lip_sync", "Khẩu hình & giọng đọc (tín hiệu phụ)"],
+            ].map(([key, title]) => {
+              const info = result.layers?.[key];
+              if (!info) return null;
+              const badgeLabel =
+                info.status === "pass"
+                  ? "Đạt"
+                  : info.status === "fail"
+                  ? "Không đạt"
+                  : info.status === "disabled"
+                  ? "Đang tắt"
+                  : "Cần kiểm tra lại";
+              const tone =
+                info.status === "pass"
+                  ? "success"
+                  : info.status === "fail"
+                  ? "danger"
+                  : "warning";
+              return (
+                <li
+                  key={key}
+                  className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5 last:border-b-0 last:pb-0"
+                >
+                  <div>
+                    <strong className="text-[var(--text-primary)]">{title}:</strong>{" "}
+                    <span>{info.label}</span>
+                  </div>
+                  <StatusBadge label={badgeLabel} tone={tone} compact />
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <ul className="space-y-1.5 text-[12.5px] text-[var(--text-secondary)]">
+            <li>
+              • <strong>Kết luận:</strong>{" "}
+              {result.reason || "Chưa có chi tiết cho phiên này."}
+            </li>
+            <li>
+              • <strong>Thiết bị camera:</strong>{" "}
+              {result.isVirtualCam
+                ? "Cảnh báo phát hiện tên thiết bị thuộc nhóm camera ảo."
+                : "Chưa hỗ trợ phát hiện camera ảo đáng tin cậy (chỉ kiểm tra từ khóa tên thiết bị)."}
+            </li>
+          </ul>
+        )}
       </div>
 
       <div className="flex flex-wrap gap-2.5">

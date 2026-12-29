@@ -10,7 +10,9 @@ from PIL import Image
 from app.defend_engine import (
     _extract_digits_from_text,
     _lcs_len,
+    check_head_and_blink_challenges,
     compute_rppg_pos_and_chrom,
+    compute_sharpness_laplacian,
 )
 from app.main import app
 
@@ -104,6 +106,56 @@ def test_speech_digit_extraction_vietnamese_and_english():
     assert _extract_digits_from_text("tám bốn chín hai") == "8492"
     assert _extract_digits_from_text("one two 3 four") == "1234"
     assert _lcs_len("8492", "8492") == 4
+
+
+def test_ekyc_quality_and_challenge_helpers():
+    # Flat blurred image has very low Laplacian variance
+    flat = np.full((64, 64, 3), 120, dtype=np.uint8)
+    assert compute_sharpness_laplacian(flat) < 1.0
+
+    # Random challenge bundle includes 1 turn + blink + speak_digits
+    c_res = _request("GET", "/api/defend/challenge")
+    assert c_res.status_code == 200
+    ch = c_res.json()
+    action_ids = {a["id"] for a in ch["actions"]}
+    assert "blink" in action_ids
+    assert "speak_digits" in action_ids
+    assert ("turn_left" in action_ids) or ("turn_right" in action_ids)
+
+    # Static face (no yaw change, no blink) fails action challenge
+    ok_static, msgs_static = check_head_and_blink_challenges(
+        yaw_trace=[0.0] * 25,
+        ear_trace=[0.30] * 25,
+        required_actions=["turn_left", "blink"],
+    )
+    assert ok_static is False
+    assert len(msgs_static) == 2
+
+    # Valid turn + blink passes action challenge
+    yaw = [0.0] * 10 + [0.18, 0.22, 0.20, 0.14] + [0.0] * 11
+    ear = [0.30] * 12 + [0.12, 0.10] + [0.30] * 11
+    ok_valid, msgs_valid = check_head_and_blink_challenges(
+        yaw_trace=yaw,
+        ear_trace=ear,
+        required_actions=["turn_left", "blink"],
+    )
+    assert ok_valid is True
+    assert msgs_valid == []
+
+
+def test_ekyc_response_hides_numeric_thresholds():
+    res = _request(
+        "POST",
+        "/api/defend/verify",
+        data={"challenge_code": "1234", "device_info": "pytest"},
+        files={"video": ("bad.webm", b"\x1a\x45\xdf\xa3dummy", "video/webm")},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["verdict"] == "INCONCLUSIVE"
+    assert "SNR" not in body["reason"]
+    assert "<" not in body["reason"]
+    assert ">=" not in body["reason"]
 
 
 def test_defend_rejects_invalid_challenge_code():

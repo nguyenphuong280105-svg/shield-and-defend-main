@@ -46,6 +46,7 @@ export interface VerificationResult {
   challengeCode: string;
   createdAt: string;
   isSimulated: boolean;
+  layers?: Record<string, { status: string; label: string }>;
 }
 
 export type AuditLogType = "ekyc" | "shield";
@@ -96,28 +97,28 @@ export interface AuthUser {
 export function getVerdictLabel(verdict: VerificationVerdict): string {
   switch (verdict) {
     case "PASS":
-      return "Hợp lệ";
+      return "Đạt";
     case "FAKE":
-      return "Giả mạo";
+      return "Không đạt";
     case "INCONCLUSIVE":
-      return "Chưa kết luận";
+      return "Cần kiểm tra lại";
     case "UNVERIFIED":
-      return "Không xác thực được";
+      return "Cần kiểm tra lại";
   }
 }
 
 export function getAuditStatusLabel(status: AuditStatus): string {
   switch (status) {
     case "pass":
-      return "Hợp lệ";
+      return "Đạt";
     case "fake":
-      return "Giả mạo";
+      return "Không đạt";
     case "inconclusive":
-      return "Chưa kết luận";
+      return "Cần kiểm tra lại";
     case "protected":
       return "Đã bảo vệ";
     case "failed":
-      return "Không xác thực được";
+      return "Cần kiểm tra lại";
   }
 }
 

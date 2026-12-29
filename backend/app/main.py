@@ -97,10 +97,14 @@ async def verify_ekyc(
             status_code=400, detail="challenge_code phải gồm 4-6 chữ số."
         )
 
+    required_actions: list[str] | None = None
     if challenge_id:
-        ok, err_msg = challenge_store.consume(challenge_id, challenge_code)
+        ok, err_msg, consumed_actions = challenge_store.consume(
+            challenge_id, challenge_code
+        )
         if not ok:
             raise HTTPException(status_code=400, detail=err_msg)
+        required_actions = consumed_actions
 
     video_bytes = await video.read()
     if not video_bytes:
@@ -113,6 +117,7 @@ async def verify_ekyc(
         video_bytes=video_bytes,
         file_ext=ext,
         challenge_code=challenge_code,
+        required_actions=required_actions,
         is_virtual_cam_hint=is_virtual_cam_hint,
         duration_hint_sec=duration_sec,
         save_video_consent=save_video_consent,
@@ -133,6 +138,7 @@ async def verify_ekyc(
         "video_retained": out.video_retained,
         "hash_id": out.hash_id,
         "reason": out.reason,
+        "layers": out.layers,
         "challenge_code": challenge_code,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }

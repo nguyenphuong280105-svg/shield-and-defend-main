@@ -53,6 +53,13 @@ export function DefendEkycView({
     generateChallengeCode()
   );
   const challengeIdRef = useRef<string | null>(null);
+  const [challengeActions, setChallengeActions] = useState<
+    Array<{ id: string; label: string }>
+  >([
+    { id: "turn_left", label: "Quay nhẹ đầu sang trái" },
+    { id: "blink", label: "Chớp mắt 1–2 lần" },
+    { id: "speak_digits", label: "Đọc to dãy số hiển thị" },
+  ]);
   const [durationSec, setDurationSec] = useState<number>(10);
   const [consentGiven, setConsentGiven] = useState(false);
   const [saveVideoConsent, setSaveVideoConsent] = useState(false);
@@ -442,11 +449,15 @@ export function DefendEkycView({
           const chData = (await chRes.json()) as {
             challenge_id?: string;
             challenge_code?: string;
+            actions?: Array<{ id: string; label: string }>;
           };
           if (chData.challenge_id && chData.challenge_code) {
             challengeIdRef.current = chData.challenge_id;
             issuedCode = chData.challenge_code;
             setChallenge(issuedCode);
+            if (Array.isArray(chData.actions) && chData.actions.length > 0) {
+              setChallengeActions(chData.actions);
+            }
           }
         }
       } catch {
@@ -572,17 +583,23 @@ export function DefendEkycView({
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-[13.5px] text-[var(--text-secondary)]">
-                  Vui lòng nhìn thẳng và đọc to dãy số:
+                  Thực hiện lần lượt các yêu cầu ngẫu nhiên sau:
                 </p>
+                <ol className="mt-1.5 space-y-1 text-[12.5px] font-semibold text-[var(--text-primary)]">
+                  {challengeActions.map((act, idx) => (
+                    <li key={act.id}>
+                      {idx + 1}. {act.label}
+                    </li>
+                  ))}
+                </ol>
                 <div
-                  className="font-mono-code mt-1 text-[28px] font-bold tracking-[0.2em] text-[var(--text-primary)] sm:text-[30px]"
+                  className="font-mono-code mt-2 text-[28px] font-bold tracking-[0.2em] text-[var(--text-primary)] sm:text-[30px]"
                   aria-live="polite"
                 >
                   {formatSpacedCode(challenge)}
                 </div>
                 <p className="mt-1 text-[12px] text-[var(--text-muted)]">
-                  Hệ thống đo nhịp sống rPPG và đối chiếu khẩu hình + giọng đọc
-                  trong {durationSec} giây.
+                  Phiên dùng một lần có giới hạn thời gian ({durationSec} giây quay).
                 </p>
               </div>
               <button

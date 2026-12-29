@@ -16,6 +16,9 @@
 | **Trọng số `InceptionResnetV1(pretrained='casia-webface')`** | Dữ liệu CASIA-WebFace thuộc giấy phép nghiên cứu phi thương mại | **Không được dùng thương mại** | Chỉ dùng cho NCKH / đánh giá chéo mô hình. |
 | **MediaPipe FaceMesh** (`mediapipe 0.10.14`) | Apache 2.0 | Có | Được dùng thương mại theo điều khoản Apache 2.0. |
 | **faster-whisper + Whisper `tiny`** | MIT License | Có | Nhận dạng chữ số nói cục bộ trên CPU (`int8`), không gửi âm thanh ra ngoài. |
+| **MiniFASNetV2 ONNX** (`minivision-ai/Silent-Face-Anti-Spoofing`) | Mã nguồn Apache 2.0; trọng số tiền huấn luyện **cần rà soát thương mại** | Cần xác minh thêm | Dùng chống ảnh in & phát lại màn hình (`backend/models/minifasnet_v2.onnx`, ~1.7 MB). |
+| **DeepfakeBench** (mã & trọng số) | **CC BY-NC 4.0 (Phi thương mại)** | **Không được dùng thương mại** | Không tích hợp mặc định vì ràng buộc phi thương mại và phụ thuộc dữ liệu đăng ký (FF++, Celeb-DF, VoxCeleb2). |
+| **CommunityForensics-DeepfakeDet-ViT-ONNX** (`model_quantized.onnx`) | MIT License | Có | Mô hình thay thế mã nguồn mở (~36.9 MB); hiện **tắt mặc định** (`ENABLE_DEEPFAKE_DETECTOR=false`) do độ trễ CPU cao và chưa hiệu chuẩn trên video ghép mặt thật. |
 | **FFmpeg** (`imageio-ffmpeg`) | LGPL / GPL (tùy cấu hình build) | Cần kiểm tra bản build | Dùng tách âm thanh 16kHz mono từ WebM/MP4. |
 | **Dữ liệu kiểm thử công khai** (Celeb-DF, FaceForensics++, PURE, 3DMAD) | Cần đăng ký / điều khoản học thuật | **Chưa tải & chưa đo** | Không tự động tải vì cần đăng ký xin quyền truy cập bộ dữ liệu. |
 
@@ -70,8 +73,28 @@
   - Ảnh in phẳng (`printed_photo`): APCER `0.0%`
   - Video ghép mặt giả lập (`face_swap`): APCER `0.0%`
   - Thời gian xử lý rPPG trung bình: `114.3 ms` / mẫu.
+### 3.2. So sánh eKYC trước và sau khi nâng cấp 6 lớp (`backend/scripts/eval_ekyc_v2.py`)
+
+**Hệ thống trước nâng cấp (Baseline — chỉ rPPG + MAR/audio)**:
+- Tập Dev chọn ngưỡng: `0.53`.
+- Tập Test tổng hợp (90 mẫu: `10s`, `20s`, `30s`): `BPCER = 0.0%`, `APCER = 0.0%` (`screen_replay`, `printed_photo`, `face_swap`), thời gian xử lý rPPG TB `188.33 ms`.
+- Hạn chế trước nâng cấp: chưa có kiểm tra độ nét (Laplacian), chưa có chống ảnh in/màn hình đa khung hình, chưa có thử thách quay trái/phải + chớp mắt, chưa kiểm tra đồng nhất danh tính xuyên suốt video, và câu lý do từng lộ thông số kỹ thuật (`SNR`, `< -4.5 dB`).
+
+**Hệ thống sau nâng cấp 6 lớp (đo thực tế trên CPU với ảnh dẫn xuất từ `portrait_test.png`)**:
+
+| Lớp | Thành phần | Trạng thái | Kết quả đo thực tế (CPU) | Thời gian xử lý TB | Ghi chú trung thực |
+|---|---|---|---|---:|---|
+| **Lớp 1** | Chất lượng đầu vào (`luma` + `Laplacian`) | **BẬT** | Ảnh rõ: sáng `126.5`, nét `221.1` → Đạt. Ảnh tối/mờ: sáng `31.3`, nét `1.0` → Yêu cầu quay lại. | `< 5 ms` | Tách biệt rõ ảnh tối/mờ với ảnh đủ chuẩn. |
+| **Lớp 2** | MiniFASNetV2 ONNX (`minifasnet_v2.onnx`) | **BẬT** | `clean`: `live=1.0000` · `printed` (giả lập 2D): `0.9998` · `replay` (giả lập 2D): `0.9936` | `57.5 ms/khung` | Biến đổi pixel 2D giả lập không tái tạo được độ bóng giấy/màn hình vật lý nên APCER trên ảnh in/màn hình **thật**: **chưa đo**. |
+| **Lớp 3** | CommunityForensics ViT ONNX (MIT) | **TẮT mặc định** (`ENABLE_DEEPFAKE_DETECTOR=false`) | `clean` (ảnh chân dung AI): `fake_prob=0.6565` · `printed`: `0.5985` · `replay`: `0.4917` | `2,122.2 ms/khung` | **Tắt theo kết quả đo**: tốn ~6.4s CPU (3 khung) và chưa hiệu chuẩn trên video ghép mặt thật; có thể bật lại qua biến môi trường để đo khi có dữ liệu. |
+| **Lớp 4** | Thử thách ngẫu nhiên (máy chủ cấp 1 lần, TTL 180s) | **BẬT** | Quay trái/phải (`yaw`) + chớp mắt (`EAR`) + đọc 4 chữ số (`faster-whisper`). Đã kiểm thử bằng `pytest`. | Tùy video | Tỉ lệ hoàn thành sai/đúng trên người thật ở nhiều thiết bị: **chưa đo**. |
+| **Lớp 5** | Đồng nhất danh tính (FaceNet cosine) | **BẬT** | Cùng người (dù nén JPEG Q=45): `min_cos=0.9793` · Đổi khuôn mặt khác: `min_cos=-0.1412` | `~100–200 ms` (lần đầu tải model `31.3s`) | Tách biệt rất rõ trường hợp đổi người giữa video. |
+| **Lớp 6** | rPPG (`POS/CHROM`) + khẩu hình (`MAR`/RMS) | **BẬT (tín hiệu phụ)** | Giữ vai trò tín hiệu phụ hỗ trợ; lỗi ở bất kỳ lớp nào đang bật đều chặn kết luận `Đạt`. | `188.33 ms` | APCER/BPCER trên video người thật & Deepfake thật (nhiều ánh sáng/thiết bị): **chưa đo**. |
+
+- **Bảo vệ ngưỡng & thông báo dễ hiểu**: Các ngưỡng hiệu chuẩn chỉ lưu nội bộ trên máy chủ (`_TH_*` trong `backend/app/defend_engine.py`), tuyệt đối không hiển thị ra thông báo kết quả cho người dùng. Ba mức kết luận trên giao diện: **Đạt** (`PASS`), **Không đạt** (`FAKE`), **Cần kiểm tra lại** (`INCONCLUSIVE`).
+
 - **Phần chưa đo**:
-  - **APCER / BPCER trên video người thật & Deepfake thật** (FaceForensics++, Celeb-DF, PURE hoặc video quay người thật có đồng ý): **chưa đo** (chưa tải bộ dữ liệu cần đăng ký và chưa quay bộ mẫu người thật).
+  - **APCER / BPCER trên video người thật, ảnh in vật lý, video phát lại qua màn hình thật, và video ghép mặt thật** (FaceForensics++, Celeb-DF, OULU-NPU, PURE hoặc bộ mẫu tự quay có đồng ý): **chưa đo** (chưa đăng ký bộ dữ liệu ngoài và chưa có bộ video thực địa nhiều thiết bị/ánh sáng).
 
 ---
 
