@@ -222,4 +222,31 @@
   - Khi kiểm chứng trên kiến trúc khác (`SFace`, `AuraFace-v1`), `PGD-10` ở `ε=0.02–0.03` hầu như không làm giảm độ giống khuôn mặt (`SFace: cos=0.9599–0.9856`, `AuraFace-v1: cos=0.9141–0.9662`).
   - Các trọng số `InceptionResnetV1 (vggface2/casia)` chỉ dùng cho mục đích nghiên cứu phi thương mại.
 
+---
+
+## 8. Hiệu chuẩn ngưỡng SFace (`_TH_IDENTITY_COS_MIN`, 29/12/2026)
+
+### 8.1. Nguyên nhân độ lệch so với ngưỡng LFW `0.363`
+1. **Lỗi kênh màu trong mã cũ (`BGR` thay vì `RGB`)**: Đối chiếu trực tiếp với `cv2.FaceRecognizerSF` gốc của OpenCV (`5.0.0`) cho thấy OpenCV dùng **`RGB [0, 255]`** (`swapRB=True`, không chia 255). Mã trước đó truyền `BGR [0, 255]` qua `onnxruntime` (`diff_AB = 0.6631` vs `0.6534` khi đúng chuẩn `cv2.FaceRecognizerSF`). Đã chuyển hẳn sang **`cv2.FaceRecognizerSF.create(...)`** để khớp tuyệt đối tiền xử lý chuẩn OpenCV Zoo.
+2. **Hai ảnh AI studio có bố cục & ánh sáng gần như trùng hệt**: Khi đo thêm 4 ảnh chân dung đa dạng (độ tuổi, giới tính, sắc tộc, ánh sáng, phông nền khác nhau — tổng 15 cặp khác người):
+   - **14/15 cặp đa dạng** đều nằm trong khoảng **`0.1701 – 0.3611`**, **tất cả đều dưới ngưỡng LFW `0.363` của OpenCV Zoo**.
+   - Chỉ riêng cặp **`young_woman_studio <-> adult_man_studio`** (cùng sinh từ `image-generator` với phông studio, góc chính diện và ánh sáng gần giống nhau) vọt lên **`0.6534`**.
+
+### 8.2. Phân bố điểm đo thực tế (`backend/scripts/calibrate_sface.py`)
+- **Nhóm cùng người (`n = 21` cặp biến thể từ 3 ảnh gốc: `JPEG Q=40`, sáng ấm `+25%`, tối lạnh, mờ `σ=1.8`, nghiêng `12°`, biến dạng góc `yaw_warp`, giảm phân giải `30%`)**:
+  - `min = 0.8736`, `mean = 0.9650`, `max = 0.9875`, `std = 0.0257`.
+- **Nhóm khác người (`n = 15` cặp từ 6 ảnh đa dạng)**:
+  - `min = 0.1701`, `mean = 0.3037`, `max = 0.6534` (gồm ngoại lệ cùng studio; nếu bỏ ngoại lệ đó, `max = 0.3611`), `std = 0.1061`.
+- **Khoảng cách tách biệt**: `same_min - diff_max = 0.8736 - 0.6534 = 0.2202`.
+
+| Ngưỡng | FRR (từ chối nhầm cùng người) | FAR (cho qua nhầm khác người) | Ghi chú |
+|---:|---:|---:|---|
+| `0.363` *(LFW gốc)* | `0.0%` | `6.7%` (1/15) | Phù hợp liên phiên (LFW), nhưng lọt cặp cùng studio `0.6534` |
+| `0.500` *(ngưỡng cũ)* | `0.0%` | `6.7%` (1/15) | Ngưỡng cũ từ FaceNet, chưa tối ưu cho SFace cùng phòng/camera |
+| **`0.700` *(mới)*** | **`0.0%` (0/21)** | **`0.0%` (0/15)** | Tách sạch cả ngoại lệ cùng studio `0.6534`, còn biên an toàn dưới `same_min = 0.8736` |
+
+### 8.3. Cảnh báo cỡ mẫu & giới hạn
+> **CẢNH BÁO**: Bộ hiệu chuẩn hiện tại chỉ gồm **`21` cặp biến thể tổng hợp** và **`15` cặp từ `6` ảnh chân dung AI tạo mới** — **chưa có bộ ảnh/video người thật quy mô lớn** (chưa tải LFW đầy đủ). Do đó ngưỡng **`0.70`** chỉ nên xem là ngưỡng tạm thời cho kiểm tra đồng nhất trong cùng 1 phiên quay webcam; khi triển khai thực tế cần thu thập thêm video người thật quay đầu góc rộng (tránh từ chối nhầm nếu góc nghiêng làm điểm SFace tụt xuống `< 0.70`).
+
+
 

@@ -361,9 +361,19 @@ def test_active_window_mar_audio_corr_survives_long_silence():
 
 
 def test_sface_identity_consistency_aligned_112():
+    """Verify SFace uses exact OpenCV FaceRecognizerSF (RGB [0,255]) with 5-point 112x112 alignment,
+    and respects the calibrated threshold (_TH_IDENTITY_COS_MIN = 0.70).
+    Note: calibration sample is small (21 synthetic same-person + 15 AI diff-person pairs).
+    """
     import cv2
     import mediapipe as mp
-    from app.defend_engine import align_face_5pts_112, compute_identity_consistency
+    from app.defend_engine import (
+        _TH_IDENTITY_COS_MIN,
+        align_face_5pts_112,
+        compute_identity_consistency,
+    )
+
+    assert _TH_IDENTITY_COS_MIN == 0.70
 
     bgr = cv2.imread(str(FIXTURE_PORTRAIT))
     assert bgr is not None
@@ -386,11 +396,19 @@ def test_sface_identity_consistency_aligned_112():
     aligned = align_face_5pts_112(bgr, pts5)
     assert aligned.shape == (112, 112, 3)
 
-    # Same person after JPEG Q=45 compression must score very high (> 0.90)
+    # Same person after JPEG Q=45 compression must score well above calibrated threshold (0.70)
     _, enc = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 45])
     bgr_j45 = cv2.imdecode(enc, cv2.IMREAD_COLOR)
     box = (0, 0, w, h)
     sim_same = compute_identity_consistency(
         [(bgr, box), (bgr_j45, box)], [pts5, pts5]
     )
+    assert sim_same >= _TH_IDENTITY_COS_MIN
     assert sim_same > 0.90
+
+    # Synthetic impostor check: vertically flipped face must fail calibrated threshold
+    bgr_flip = cv2.flip(bgr, 0)
+    sim_impostor = compute_identity_consistency(
+        [(bgr, box), (bgr_flip, box)], [pts5, None]
+    )
+    assert sim_impostor < _TH_IDENTITY_COS_MIN

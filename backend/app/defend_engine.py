@@ -54,7 +54,7 @@ _TH_ANTISPOOF_LIVE_MIN = 0.55
 _TH_ANTISPOOF_LIVE_HARD_FAIL = 0.30
 _TH_DEEPFAKE_FAKE_FAIL = 0.72
 _TH_DEEPFAKE_FAKE_WARN = 0.55
-_TH_IDENTITY_COS_MIN = 0.50
+_TH_IDENTITY_COS_MIN = 0.70  # Calibrated on SFace aligned 112x112 (same-session webcam consistency; see EVALUATION.md)
 _TH_YAW_DELTA = 0.08
 _TH_EAR_DROP_RATIO = 0.78
 _TH_RPPG_PASS = 0.45
@@ -207,22 +207,20 @@ _DF_LOCK = threading.Lock()
 _DF_SESSION: ort.InferenceSession | None = None
 
 _SFACE_LOCK = threading.Lock()
-_SFACE_SESSION: ort.InferenceSession | None = None
+_SFACE_RECOGNIZER = None
 
 
-def _get_sface_session() -> ort.InferenceSession:
-    global _SFACE_SESSION
-    if _SFACE_SESSION is not None:
-        return _SFACE_SESSION
+def _get_sface_recognizer():
+    global _SFACE_RECOGNIZER
+    if _SFACE_RECOGNIZER is not None:
+        return _SFACE_RECOGNIZER
     with _SFACE_LOCK:
-        if _SFACE_SESSION is not None:
-            return _SFACE_SESSION
+        if _SFACE_RECOGNIZER is not None:
+            return _SFACE_RECOGNIZER
         if not _SFACE_PATH.exists():
             raise FileNotFoundError("Thiếu mô hình xác thực đồng nhất khuôn mặt (SFace).")
-        _SFACE_SESSION = ort.InferenceSession(
-            str(_SFACE_PATH), providers=["CPUExecutionProvider"]
-        )
-        return _SFACE_SESSION
+        _SFACE_RECOGNIZER = cv2.FaceRecognizerSF.create(str(_SFACE_PATH), "")
+        return _SFACE_RECOGNIZER
 
 
 def align_face_5pts_112(frame_bgr: np.ndarray, pts5: np.ndarray) -> np.ndarray:
@@ -406,15 +404,15 @@ def compute_identity_consistency(
     samples: list[tuple[np.ndarray, tuple[int, int, int, int]]],
     landmarks_5pts: list[np.ndarray | None] | None = None,
 ) -> float:
-    """Compute minimum cosine similarity between first face crop and later crops using SFace (Apache 2.0)
-    with 5-point landmark alignment to 112x112.
+    """Compute minimum cosine similarity between first face crop and later crops using OpenCV
+    cv2.FaceRecognizerSF (SFace, Apache 2.0) with 5-point landmark alignment to 112x112.
+    Using FaceRecognizerSF ensures exact RGB [0, 255] preprocessing parity with OpenCV Zoo.
     """
     if len(samples) < 2:
         raise ValueError("Không đủ khung hình để kiểm tra đồng nhất danh tính.")
-    sess = _get_sface_session()
-    in_name = sess.get_inputs()[0].name
+    sfr = _get_sface_recognizer()
 
-    embs: list[np.ndarray] = []
+    feats: list[np.ndarray] = []
     for idx, (frame_bgr, box) in enumerate(samples):
         pts5 = (
             landmarks_5pts[idx]
@@ -429,17 +427,13 @@ def compute_identity_consistency(
             if crop.size == 0:
                 continue
             face112 = cv2.resize(crop, (112, 112), interpolation=cv2.INTER_LINEAR)
-        inp = np.transpose(face112.astype(np.float32), (2, 0, 1))[None, ...]
-        vec = sess.run(None, {in_name: inp})[0].reshape(-1).astype(np.float32)
-        norm = float(np.linalg.norm(vec))
-        if norm < 1e-8:
-            continue
-        embs.append(vec / norm)
+        feat = sfr.feature(face112)
+        feats.append(feat)
 
-    if len(embs) < 2:
+    if len(feats) < 2:
         raise ValueError("Không đủ khuôn mặt hợp lệ để đối chiếu.")
-    ref = embs[0]
-    sims = [float(np.dot(ref, e)) for e in embs[1:]]
+    ref = feats[0]
+    sims = [float(sfr.match(ref, f, cv2.FaceRecognizerSF_FR_COSINE)) for f in feats[1:]]
     return float(min(sims))
 
 
