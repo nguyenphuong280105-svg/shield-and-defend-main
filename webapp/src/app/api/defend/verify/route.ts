@@ -12,6 +12,13 @@ import {
 } from "@/lib/validation";
 
 const REQUEST_TIMEOUT_MS = 60_000;
+const ALLOWED_DEV_LABELS = new Set([
+  "real",
+  "phone_photo",
+  "printed_photo",
+  "replay_video",
+  "face_swap",
+]);
 
 export async function POST(request: NextRequest) {
   const ip = getClientIp(request.headers);
@@ -63,6 +70,12 @@ export async function POST(request: NextRequest) {
 
   const challengeId = formData.get("challenge_id")?.toString()?.trim() || "";
   const saveVideoConsent = formData.get("save_video_consent") === "true";
+  const devLogAllowed =
+    process.env.NODE_ENV !== "production" ||
+    process.env.EKYC_DEV_LOG === "true";
+  const rawDevLabel = formData.get("dev_label")?.toString()?.trim() || "";
+  const devLabel =
+    devLogAllowed && ALLOWED_DEV_LABELS.has(rawDevLabel) ? rawDevLabel : "";
 
   const parsedMeta = defendMetaSchema.safeParse({
     challengeCode: formData.get("challenge_code")?.toString() ?? "",
@@ -193,6 +206,9 @@ export async function POST(request: NextRequest) {
       forwardForm.append("challenge_id", challengeId);
     }
     forwardForm.append("save_video_consent", String(saveVideoConsent));
+    if (devLabel) {
+      forwardForm.append("dev_label", devLabel);
+    }
     forwardForm.append("device_info", deviceInfo);
     forwardForm.append("is_virtual_cam_hint", String(Boolean(isVirtualCamHint)));
     if (durationSec != null) {

@@ -68,6 +68,11 @@ export function DefendEkycView({
   const [durationSec, setDurationSec] = useState<number>(10);
   const [consentGiven, setConsentGiven] = useState(false);
   const [saveVideoConsent, setSaveVideoConsent] = useState(false);
+  const [devLogEnabled, setDevLogEnabled] = useState(false);
+  const [devLabel, setDevLabel] = useState("");
+  const [devLabelOptions, setDevLabelOptions] = useState<
+    Array<{ value: string; label: string }>
+  >([]);
   const [status, setStatus] = useState("Camera sẽ khởi động khi bạn bắt đầu.");
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
@@ -101,6 +106,25 @@ export function DefendEkycView({
 
   const busy = flow !== "idle";
   const phaseMeta = getPhaseMeta(phase);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/defend/dev-config", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.enabled) return;
+        setDevLogEnabled(true);
+        if (Array.isArray(data.labels)) {
+          setDevLabelOptions(data.labels);
+        }
+      })
+      .catch(() => {
+        // Ignore; dev selector stays hidden
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Real-time low-light & multi-person warning while camera is streaming
   useEffect(() => {
@@ -365,6 +389,9 @@ export function DefendEkycView({
         }
         formData.append("consent_given", String(consentGiven));
         formData.append("save_video_consent", String(saveVideoConsent));
+        if (devLogEnabled && devLabel) {
+          formData.append("dev_label", devLabel);
+        }
         formData.append("duration_sec", String(durationSec));
         formData.append(
           "device_info",
@@ -440,6 +467,8 @@ export function DefendEkycView({
       config.mockMode,
       consentGiven,
       saveVideoConsent,
+      devLogEnabled,
+      devLabel,
       durationSec,
       onResult,
       refreshAudit,
@@ -995,6 +1024,34 @@ export function DefendEkycView({
                   máy chủ tự động xoá video ngay sau khi phân tích.
                 </span>
               </label>
+
+              {devLogEnabled && devLabelOptions.length > 0 && (
+                <div className="border-t border-[var(--border-subtle)] pt-2.5">
+                  <label
+                    htmlFor="ekyc-dev-label"
+                    className="block text-[11.5px] font-semibold text-[#8A5A12]"
+                  >
+                    [Chế độ phát triển] Nhãn mẫu ghi log (`dev_label`)
+                  </label>
+                  <select
+                    id="ekyc-dev-label"
+                    value={devLabel}
+                    disabled={busy}
+                    onChange={(e) => setDevLabel(e.target.value)}
+                    className="mt-1.5 w-full border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2.5 py-2 text-[12.5px] font-medium text-[var(--text-primary)]"
+                  >
+                    {devLabelOptions.map((opt) => (
+                      <option key={opt.value || "none"} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                    Điểm từng lớp sẽ ghi vào `backend/.dev_logs/ekyc_scores.jsonl`.
+                    Ô chọn này tự ẩn khi tắt chế độ phát triển.
+                  </p>
+                </div>
+              )}
             </div>
 
             <div

@@ -5,7 +5,7 @@ from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
-from .defend_engine import challenge_store, defend_engine
+from .defend_engine import EKYC_DEV_LOG, challenge_store, defend_engine
 from .shield_engine import shield_engine
 
 app = FastAPI(
@@ -20,7 +20,7 @@ MAX_VIDEO_BYTES = 50 * 1024 * 1024
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "dev_log_enabled": EKYC_DEV_LOG}
 
 
 @app.post("/api/shield/protect")
