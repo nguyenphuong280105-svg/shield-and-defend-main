@@ -442,3 +442,91 @@ def test_missing_signals_in_two_layers_with_matched_digits_yields_inconclusive()
     v2, r2 = aggregate_ekyc_verdict(layers_with_fail)
     assert v2 == "FAKE"
     assert "không đạt" in r2.lower()
+
+
+def test_identity_filters_extreme_head_turn_same_person():
+    """Same person with a wide head-turn peak (yaw=0.56) must NOT drop below 0.70
+    when near-frontal yaw filtering is applied. Threshold 0.70 remains unchanged.
+    """
+    import cv2
+    import mediapipe as mp
+    from app.defend_engine import _TH_IDENTITY_COS_MIN, compute_identity_consistency
+
+    assert _TH_IDENTITY_COS_MIN == 0.70
+    bgr = cv2.imread(str(FIXTURE_PORTRAIT))
+    assert bgr is not None
+    h, w = bgr.shape[:2]
+    box = (0, 0, w, h)
+
+    with mp.solutions.face_mesh.FaceMesh(static_image_mode=True, max_num_faces=1) as fm:
+        res = fm.process(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+        assert res.multi_face_landmarks
+        lm = res.multi_face_landmarks[0].landmark
+        pts5 = np.array(
+            [
+                [(lm[33].x + lm[133].x) * 0.5 * w, (lm[33].y + lm[133].y) * 0.5 * h],
+                [(lm[362].x + lm[263].x) * 0.5 * w, (lm[362].y + lm[263].y) * 0.5 * h],
+                [lm[1].x * w, lm[1].y * h],
+                [lm[61].x * w, lm[61].y * h],
+                [lm[291].x * w, lm[291].y * h],
+            ],
+            dtype=np.float32,
+        )
+
+    # Simulate an extreme head-turn frame whose similarity would fall below 0.70
+    extreme_turn_frame = cv2.flip(bgr, 0)
+    _, enc = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 45])
+    same_j45 = cv2.imdecode(enc, cv2.IMREAD_COLOR)
+
+    samples = [(bgr, box), (extreme_turn_frame, box), (same_j45, box)]
+    lms = [pts5, None, pts5]
+    yaws = [0.02, 0.56, -0.05]
+
+    # Without filtering, the extreme frame causes failure (< 0.70)
+    sim_unfiltered = compute_identity_consistency(samples, lms, yaws=None)
+    assert sim_unfiltered < _TH_IDENTITY_COS_MIN
+
+    # With near-frontal yaw filtering, the extreme yaw=0.56 frame is excluded
+    sim_filtered = compute_identity_consistency(
+        samples, lms, yaws=yaws, compare_mode="adjacent"
+    )
+    assert sim_filtered >= _TH_IDENTITY_COS_MIN
+
+
+def test_identity_catches_mid_video_person_swap():
+    """When a different face appears mid-video at a near-frontal pose, adjacent comparison
+    must still fail (< 0.70).
+    """
+    import cv2
+    import mediapipe as mp
+    from app.defend_engine import _TH_IDENTITY_COS_MIN, compute_identity_consistency
+
+    bgr = cv2.imread(str(FIXTURE_PORTRAIT))
+    assert bgr is not None
+    h, w = bgr.shape[:2]
+    box = (0, 0, w, h)
+
+    with mp.solutions.face_mesh.FaceMesh(static_image_mode=True, max_num_faces=1) as fm:
+        res = fm.process(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+        assert res.multi_face_landmarks
+        lm = res.multi_face_landmarks[0].landmark
+        pts5 = np.array(
+            [
+                [(lm[33].x + lm[133].x) * 0.5 * w, (lm[33].y + lm[133].y) * 0.5 * h],
+                [(lm[362].x + lm[263].x) * 0.5 * w, (lm[362].y + lm[263].y) * 0.5 * h],
+                [lm[1].x * w, lm[1].y * h],
+                [lm[61].x * w, lm[61].y * h],
+                [lm[291].x * w, lm[291].y * h],
+            ],
+            dtype=np.float32,
+        )
+
+    impostor_frame = cv2.flip(bgr, 0)
+    samples = [(bgr, box), (bgr, box), (impostor_frame, box)]
+    lms = [pts5, pts5, None]
+    yaws = [0.01, -0.02, 0.03]
+
+    min_sim = compute_identity_consistency(
+        samples, lms, yaws=yaws, compare_mode="adjacent"
+    )
+    assert min_sim < _TH_IDENTITY_COS_MIN

@@ -55,6 +55,7 @@ _TH_ANTISPOOF_LIVE_HARD_FAIL = 0.30
 _TH_DEEPFAKE_FAKE_FAIL = 0.72
 _TH_DEEPFAKE_FAKE_WARN = 0.55
 _TH_IDENTITY_COS_MIN = 0.70  # Calibrated on SFace aligned 112x112 (same-session webcam consistency; see EVALUATION.md)
+_TH_IDENTITY_FRONTAL_YAW = 0.18  # Only compare near-frontal poses so wide head turns do not lower cosine similarity
 _TH_YAW_DELTA = 0.08
 _TH_EAR_DROP_RATIO = 0.78
 _TH_RPPG_PASS = 0.45
@@ -403,20 +404,44 @@ def run_deepfake_vit_scores(
 def compute_identity_consistency(
     samples: list[tuple[np.ndarray, tuple[int, int, int, int]]],
     landmarks_5pts: list[np.ndarray | None] | None = None,
+    yaws: list[float] | None = None,
+    max_abs_yaw: float = _TH_IDENTITY_FRONTAL_YAW,
+    compare_mode: Literal["adjacent", "reference"] = "adjacent",
 ) -> float:
-    """Compute minimum cosine similarity between first face crop and later crops using OpenCV
+    """Compute minimum cosine similarity across near-frontal face frames using OpenCV
     cv2.FaceRecognizerSF (SFace, Apache 2.0) with 5-point landmark alignment to 112x112.
-    Using FaceRecognizerSF ensures exact RGB [0, 255] preprocessing parity with OpenCV Zoo.
+
+    When `yaws` is provided, extreme head-turn frames (|yaw| > max_abs_yaw) are excluded
+    so natural pose rotation does not falsely drop similarity below _TH_IDENTITY_COS_MIN.
+    By default compares adjacent frames in time to catch abrupt mid-video face swaps.
     """
-    if len(samples) < 2:
+    if yaws is not None:
+        frontal_indices = [
+            i for i in range(min(len(samples), len(yaws))) if abs(yaws[i]) <= max_abs_yaw
+        ]
+        if len(frontal_indices) < 2:
+            raise ValueError(
+                "Chưa đủ khung hình gần chính diện để kiểm tra đồng nhất danh tính."
+            )
+        selected_samples = [samples[i] for i in frontal_indices]
+        selected_lms = (
+            [landmarks_5pts[i] if i < len(landmarks_5pts) else None for i in frontal_indices]
+            if landmarks_5pts is not None
+            else None
+        )
+    else:
+        selected_samples = samples
+        selected_lms = landmarks_5pts
+
+    if len(selected_samples) < 2:
         raise ValueError("Không đủ khung hình để kiểm tra đồng nhất danh tính.")
     sfr = _get_sface_recognizer()
 
     feats: list[np.ndarray] = []
-    for idx, (frame_bgr, box) in enumerate(samples):
+    for idx, (frame_bgr, box) in enumerate(selected_samples):
         pts5 = (
-            landmarks_5pts[idx]
-            if landmarks_5pts is not None and idx < len(landmarks_5pts)
+            selected_lms[idx]
+            if selected_lms is not None and idx < len(selected_lms)
             else None
         )
         if pts5 is not None and pts5.shape == (5, 2):
@@ -432,8 +457,16 @@ def compute_identity_consistency(
 
     if len(feats) < 2:
         raise ValueError("Không đủ khuôn mặt hợp lệ để đối chiếu.")
-    ref = feats[0]
-    sims = [float(sfr.match(ref, f, cv2.FaceRecognizerSF_FR_COSINE)) for f in feats[1:]]
+    if compare_mode == "adjacent":
+        sims = [
+            float(sfr.match(feats[i], feats[i + 1], cv2.FaceRecognizerSF_FR_COSINE))
+            for i in range(len(feats) - 1)
+        ]
+    else:
+        ref = feats[0]
+        sims = [
+            float(sfr.match(ref, f, cv2.FaceRecognizerSF_FR_COSINE)) for f in feats[1:]
+        ]
     return float(min(sims))
 
 
@@ -922,6 +955,7 @@ class DefendEngine:
             sharpness_list: list[float] = []
             key_samples: list[tuple[np.ndarray, tuple[int, int, int, int]]] = []
             key_landmarks: list[np.ndarray | None] = []
+            key_yaws: list[float] = []
             multi_face_frames = 0
             total_frames = 0
 
@@ -963,6 +997,12 @@ class DefendEngine:
                             luma_list.append(luma)
                             if frame_idx % 5 == 0:
                                 sharpness_list.append(compute_sharpness_laplacian(roi))
+                            # Head yaw ratio (nose relative to cheeks midpoint)
+                            cheek_mid = 0.5 * (lm[234].x + lm[454].x)
+                            face_w = abs(lm[454].x - lm[234].x) + 1e-6
+                            yaw_val = float((lm[1].x - cheek_mid) / face_w)
+                            yaw_list.append(yaw_val)
+
                             if frame_idx % 10 == 0 and len(key_samples) < 24:
                                 key_samples.append((frame.copy(), (x1, y1, x2, y2)))
                                 le = [
@@ -979,16 +1019,12 @@ class DefendEngine:
                                 key_landmarks.append(
                                     np.array([le, re, nose, lmc, rmc], dtype=np.float32)
                                 )
+                                key_yaws.append(yaw_val)
 
                             # Mouth aspect ratio
                             mw = abs(lm[291].x - lm[61].x) + 1e-6
                             mh = abs(lm[14].y - lm[13].y)
                             mar_list.append(float(mh / mw))
-
-                            # Head yaw ratio (nose relative to cheeks midpoint)
-                            cheek_mid = 0.5 * (lm[234].x + lm[454].x)
-                            face_w = abs(lm[454].x - lm[234].x) + 1e-6
-                            yaw_list.append(float((lm[1].x - cheek_mid) / face_w))
 
                             # Eye aspect ratio (average left & right)
                             ear_l = _eye_aspect_ratio(lm, (33, 160, 158, 133, 153, 144))
@@ -1168,23 +1204,47 @@ class DefendEngine:
                 layer_results["challenge"] = LayerResult("pass", "Không yêu cầu thao tác xoay mặt / chớp mắt.")
 
             # ---------------------------------------------------------------
-            # Layer 5: Identity Consistency across video (SFace ONNX, Apache 2.0, 5-pt aligned)
+            # Layer 5: Identity Consistency across near-frontal frames (SFace ONNX, Apache 2.0)
+            # Filters out extreme head-turn frames (|yaw| > _TH_IDENTITY_FRONTAL_YAW) and
+            # compares adjacent near-frontal frames while keeping _TH_IDENTITY_COS_MIN = 0.70.
             # ---------------------------------------------------------------
             identity_min_sim: float | None = None
+            identity_frontal_count = 0
+            identity_used_count = 0
             try:
-                if len(key_samples) <= 4:
-                    id_samples = key_samples
-                    id_lms = key_landmarks
+                frontal_idxs = [
+                    i for i, y in enumerate(key_yaws) if abs(y) <= _TH_IDENTITY_FRONTAL_YAW
+                ]
+                identity_frontal_count = len(frontal_idxs)
+                if identity_frontal_count < 2:
+                    layer_results["identity"] = LayerResult(
+                        "inconclusive",
+                        "Chưa đủ khung hình nhìn thẳng để kiểm tra đồng nhất danh tính.",
+                    )
                 else:
-                    id_idxs = np.linspace(0, len(key_samples) - 1, 4, dtype=int)
-                    id_samples = [key_samples[i] for i in id_idxs]
-                    id_lms = [key_landmarks[i] for i in id_idxs]
-                min_sim = compute_identity_consistency(id_samples, id_lms)
-                identity_min_sim = min_sim
-                if min_sim < _TH_IDENTITY_COS_MIN:
-                    layer_results["identity"] = LayerResult("fail", "Phát hiện khuôn mặt thay đổi trong quá trình quay.")
-                else:
-                    layer_results["identity"] = LayerResult("pass", "Cùng một người xuyên suốt video.")
+                    if len(frontal_idxs) <= 6:
+                        sel_idxs = frontal_idxs
+                    else:
+                        pick = np.linspace(0, len(frontal_idxs) - 1, 6, dtype=int)
+                        sel_idxs = [frontal_idxs[j] for j in pick]
+                    identity_used_count = len(sel_idxs)
+                    id_samples = [key_samples[i] for i in sel_idxs]
+                    id_lms = [key_landmarks[i] for i in sel_idxs]
+                    id_yaws = [key_yaws[i] for i in sel_idxs]
+                    min_sim = compute_identity_consistency(
+                        id_samples,
+                        id_lms,
+                        yaws=id_yaws,
+                        max_abs_yaw=_TH_IDENTITY_FRONTAL_YAW,
+                        compare_mode="adjacent",
+                    )
+                    identity_min_sim = min_sim
+                    if min_sim < _TH_IDENTITY_COS_MIN:
+                        layer_results["identity"] = LayerResult("fail", "Phát hiện khuôn mặt thay đổi trong quá trình quay.")
+                    else:
+                        layer_results["identity"] = LayerResult("pass", "Cùng một người xuyên suốt video.")
+            except ValueError as exc:
+                layer_results["identity"] = LayerResult("inconclusive", str(exc))
             except Exception:
                 layer_results["identity"] = LayerResult("error", "Bộ kiểm tra đồng nhất danh tính gặp lỗi.")
 
@@ -1255,6 +1315,8 @@ class DefendEngine:
                     "identity_min_cos": round(identity_min_sim, 4)
                     if identity_min_sim is not None
                     else None,
+                    "identity_frontal_candidates": identity_frontal_count,
+                    "identity_used_count": identity_used_count,
                     "rppg": {
                         "method": method,
                         "bpm": bpm,
