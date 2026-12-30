@@ -248,5 +248,28 @@
 ### 8.3. Cảnh báo cỡ mẫu & giới hạn
 > **CẢNH BÁO**: Bộ hiệu chuẩn hiện tại chỉ gồm **`21` cặp biến thể tổng hợp** và **`15` cặp từ `6` ảnh chân dung AI tạo mới** — **chưa có bộ ảnh/video người thật quy mô lớn** (chưa tải LFW đầy đủ). Do đó ngưỡng **`0.70`** chỉ nên xem là ngưỡng tạm thời cho kiểm tra đồng nhất trong cùng 1 phiên quay webcam; khi triển khai thực tế cần thu thập thêm video người thật quay đầu góc rộng (tránh từ chối nhầm nếu góc nghiêng làm điểm SFace tụt xuống `< 0.70`).
 
+---
+
+## 9. Phân bố đa tỷ lệ `MiniFASNetV2` trên log thật & sửa logic kết hợp (30/12/2026)
+
+### 9.1. Phân bố trên 4 phiên webcam thật (`backend/.dev_logs/ekyc_scores.jsonl`)
+| Tỷ lệ / Tín hiệu | Giá trị từng phiên (n=4) | Min – Max | Ghi chú phân phối |
+|---|---|---:|---|
+| **`live_2_7x`** *(đúng phân phối huấn luyện)* | `1.0000`, `1.0000`, `0.9998`, `0.9924` | `0.9924 – 1.0000` | Rất ổn định |
+| **`live_1_5x`** *(ngoài phân phối nhẹ)* | `0.9806`, `0.9897`, `0.9106`, `0.8949` | `0.8949 – 0.9897` | Dao động rộng hơn (`~0.095`) |
+| **`live_1_0x`** *(ngoài phân phối mạnh)* | **`0.2868`**, `0.6480`, `0.6485`, `0.7686` | **`0.2868 – 0.7686`** | Dao động rất mạnh (`~0.482`); từng gây `FAKE` oan cho người thật |
+| **`glare_ratio`** *(độ lóa phản chiếu)* | `0.0004`, `0.0009`, `0.0030`, `0.0012` | `0.0004 – 0.0030` | Thấp ổn định trên người thật |
+| **`bezel_lines_mean`** *(cạnh viền thẳng)* | `1.125`, `1.125`, `0.375`, `0.500` | `0.375 – 1.125` | Thấp ổn định trên người thật |
+
+### 9.2. Cách sửa trong `evaluate_antispoof_layer` (`backend/app/defend_engine.py`)
+- **`2.7×` là tín hiệu quyết định chính** (đúng phân phối `2.7_80x80_MiniFASNetV2`). Nếu `live_2_7x < 0.30` → **`FAKE`**.
+- **`1.0× / 1.5×` là tín hiệu phụ ngoài phân phối**, kết hợp với tín hiệu thị giác cổ điển (`glare_ratio`, `bezel_lines_mean`):
+  - Chỉ kết luận **`FAKE`** khi `min(1.0×, 1.5×) < 0.45` **VÀ** có bằng chứng phụ đồng thuận (`glare_ratio >= 0.010` hoặc `bezel_lines_mean >= 6.0`).
+  - Một điểm `1.0×` thấp đơn độc (không có lóa/viền) chỉ trả **`INCONCLUSIVE`**, không kết luận `FAKE` ngay.
+
+### 9.3. Cảnh báo trung thực về cỡ mẫu
+> **CHƯA ĐỦ DỮ LIỆU ĐỂ ĐẶT NGƯỠNG CHUẨN**: Hiện chỉ có **`n = 4` phiên thật** có log đa tỷ lệ và **`0` phiên tấn công thật** (ảnh in / màn hình / phát lại vật lý). Các ngưỡng phụ (`_TH_ANTISPOOF_AUX_LOW = 0.45`, `_TH_ANTISPOOF_GLARE_SUSPECT = 0.010`, `_TH_ANTISPOOF_BEZEL_SUSPECT = 6.0`) chỉ là **ngưỡng tạm thời** để tránh phạt oan người thật mà vẫn giữ khả năng bắt tín hiệu sọc/lóa/viền đã thử nghiệm; **không được coi là ngưỡng hiệu chuẩn cuối cùng**.
+
+
 
 

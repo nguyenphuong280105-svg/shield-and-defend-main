@@ -530,3 +530,61 @@ def test_identity_catches_mid_video_person_swap():
         samples, lms, yaws=yaws, compare_mode="adjacent"
     )
     assert min_sim < _TH_IDENTITY_COS_MIN
+
+
+def test_antispoof_multiscale_distinguishes_real_from_corroborated_replay():
+    """Verify multi-scale MiniFASNetV2 aggregation:
+    - Real trial (2.7x=0.9924, 1.5x=0.8949, 1.0x=0.2868, low glare/bezel) -> INCONCLUSIVE or PASS, never FAKE.
+    - Replay attack with low 1.0x + glare/bezel cues -> FAKE.
+    - Phone-bezel replay attack with low 2.7x (in-distribution) -> FAKE.
+    """
+    from app.defend_engine import evaluate_antispoof_layer
+
+    # Exact pattern observed from real webcam trial #5 (2026-12-30T04:12:02Z)
+    real_like = evaluate_antispoof_layer(
+        {
+            "live_2_7x": 0.9924,
+            "live_1_5x": 0.8949,
+            "live_1_0x": 0.2868,
+            "glare_ratio": 0.0012,
+            "bezel_lines_mean": 0.5,
+        }
+    )
+    assert real_like.status in ("pass", "inconclusive")
+    assert real_like.status != "fail"
+
+    # Moiré + glare replay attack (1.0x low AND classic glare/bezel cues present) -> FAKE
+    replay_glare = evaluate_antispoof_layer(
+        {
+            "live_2_7x": 0.9990,
+            "live_1_5x": 0.9649,
+            "live_1_0x": 0.0768,
+            "glare_ratio": 0.0169,
+            "bezel_lines_mean": 150.0,
+        }
+    )
+    assert replay_glare.status == "fail"
+
+    # Phone bezel replay attack (in-distribution 2.7x low) -> FAKE
+    bezel_replay = evaluate_antispoof_layer(
+        {
+            "live_2_7x": 0.0736,
+            "live_1_5x": 0.9573,
+            "live_1_0x": 1.0,
+            "glare_ratio": 0.0,
+            "bezel_lines_mean": 10.0,
+        }
+    )
+    assert bezel_replay.status == "fail"
+
+    # Clean real frame -> PASS
+    clean_real = evaluate_antispoof_layer(
+        {
+            "live_2_7x": 0.9998,
+            "live_1_5x": 0.9806,
+            "live_1_0x": 0.6480,
+            "glare_ratio": 0.0004,
+            "bezel_lines_mean": 1.125,
+        }
+    )
+    assert clean_real.status == "pass"

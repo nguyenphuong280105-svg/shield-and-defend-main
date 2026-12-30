@@ -52,6 +52,10 @@ _TH_LUMA_MIN = 40.0
 _TH_SHARPNESS_MIN = 35.0
 _TH_ANTISPOOF_LIVE_MIN = 0.55
 _TH_ANTISPOOF_LIVE_HARD_FAIL = 0.30
+# Provisional auxiliary signals (small real sample n=4; see EVALUATION.md Section 9)
+_TH_ANTISPOOF_AUX_LOW = 0.45
+_TH_ANTISPOOF_GLARE_SUSPECT = 0.010
+_TH_ANTISPOOF_BEZEL_SUSPECT = 6.0
 _TH_DEEPFAKE_FAKE_FAIL = 0.72
 _TH_DEEPFAKE_FAKE_WARN = 0.55
 _TH_IDENTITY_COS_MIN = 0.70  # Calibrated on SFace aligned 112x112 (same-session webcam consistency; see EVALUATION.md)
@@ -361,17 +365,59 @@ def run_minifasnet_scores(
     replay_means = {sc: float(np.mean(scale_replay[sc])) for sc in scales}
 
     return {
-        # Keep key name `live_mean` as the conservative minimum across scales
-        # so existing callers & summary scripts remain compatible without changing thresholds.
-        "live_mean": min(live_means.values()),
-        "print_mean": max(print_means.values()),
-        "replay_mean": max(replay_means.values()),
+        # Primary in-distribution score stays in `live_2_7x`; `live_mean` uses 2.7x
+        # so legacy consumers aren't skewed by out-of-distribution tight crops.
+        "live_mean": live_means[2.7],
+        "print_mean": print_means[2.7],
+        "replay_mean": replay_means[2.7],
         "live_1_0x": live_means[1.0],
         "live_1_5x": live_means[1.5],
         "live_2_7x": live_means[2.7],
+        "print_1_0x": print_means[1.0],
+        "replay_1_0x": replay_means[1.0],
         "glare_ratio": float(np.mean(glare_vals)) if glare_vals else 0.0,
         "bezel_lines_mean": float(np.mean(bezel_vals)) if bezel_vals else 0.0,
     }
+
+
+def evaluate_antispoof_layer(fas: dict[str, float]) -> LayerResult:
+    """Evaluate MiniFASNetV2 multi-scale scores with classic glare/bezel cues.
+
+    MiniFASNetV2 (`2.7_80x80_MiniFASNetV2`) is trained on 2.7x context crops:
+    - 2.7x is the primary in-distribution decision signal.
+    - 1.0x / 1.5x are out-of-distribution auxiliary signals. A low 1.0x/1.5x score
+      alone yields INCONCLUSIVE (never hard FAKE); it only triggers FAKE when
+      corroborated by classic visual spoof cues (specular glare or rectangular bezel lines).
+    """
+    live_27 = float(fas.get("live_2_7x", fas.get("live_mean", 0.0)))
+    live_10 = float(fas.get("live_1_0x", live_27))
+    live_15 = float(fas.get("live_1_5x", live_27))
+    glare = float(fas.get("glare_ratio", 0.0))
+    bezel = float(fas.get("bezel_lines_mean", 0.0))
+
+    # 1. Primary in-distribution check (2.7x)
+    if live_27 < _TH_ANTISPOOF_LIVE_HARD_FAIL:
+        return LayerResult(
+            "fail", "Phát hiện dấu hiệu ảnh in hoặc phát lại qua màn hình."
+        )
+    if live_27 < _TH_ANTISPOOF_LIVE_MIN:
+        return LayerResult("inconclusive", "Tín hiệu người thật chưa rõ ràng.")
+
+    # 2. Auxiliary out-of-distribution tight crops corroborated by glare/bezel cues
+    aux_low = min(live_10, live_15) < _TH_ANTISPOOF_AUX_LOW
+    has_visual_cue = (
+        glare >= _TH_ANTISPOOF_GLARE_SUSPECT or bezel >= _TH_ANTISPOOF_BEZEL_SUSPECT
+    )
+    if aux_low and has_visual_cue:
+        return LayerResult(
+            "fail", "Phát hiện dấu hiệu ảnh in hoặc phát lại qua màn hình."
+        )
+    if aux_low:
+        return LayerResult(
+            "inconclusive", "Tín hiệu kiểm tra bổ sung chưa rõ ràng, vui lòng quay lại."
+        )
+
+    return LayerResult("pass", "Không phát hiện ảnh in hoặc màn hình phát lại.")
 
 
 def run_deepfake_vit_scores(
@@ -1161,12 +1207,7 @@ class DefendEngine:
             try:
                 fas = run_minifasnet_scores(_pick_samples(8))
                 fas_scores = fas
-                if fas["live_mean"] < _TH_ANTISPOOF_LIVE_HARD_FAIL:
-                    layer_results["anti_spoof"] = LayerResult("fail", "Phát hiện dấu hiệu ảnh in hoặc phát lại qua màn hình.")
-                elif fas["live_mean"] < _TH_ANTISPOOF_LIVE_MIN:
-                    layer_results["anti_spoof"] = LayerResult("inconclusive", "Tín hiệu người thật chưa rõ ràng.")
-                else:
-                    layer_results["anti_spoof"] = LayerResult("pass", "Không phát hiện ảnh in hoặc màn hình phát lại.")
+                layer_results["anti_spoof"] = evaluate_antispoof_layer(fas)
             except Exception:
                 layer_results["anti_spoof"] = LayerResult("error", "Bộ kiểm tra ảnh in / màn hình gặp lỗi.")
 
