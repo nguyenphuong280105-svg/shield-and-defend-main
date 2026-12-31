@@ -344,7 +344,7 @@ function VerificationBody({
             {result.recognizedTranscript && (
               <div className="flex justify-between gap-2">
                 <span className="text-[var(--text-muted)]">Nhận dạng giọng nói</span>
-                <span className="font-mono-code truncate text-[var(--text-secondary)]">
+                <span className="font-mono-code line-clamp-2 text-right text-[var(--text-secondary)]">
                   {result.recognizedTranscript}
                 </span>
               </div>

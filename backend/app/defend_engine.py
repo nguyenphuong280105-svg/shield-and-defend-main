@@ -66,6 +66,7 @@ _TH_RPPG_PASS = 0.45
 _TH_RPPG_HARD_FAIL_SNR = -4.5
 _TH_AV_PASS = 0.45
 _TH_AV_HARD_FAIL = 0.30
+_TH_IDENTITY_FAIL = 0.55
 
 # Vietnamese & English digit word normalization for ASR transcript matching
 _DIGIT_WORD_MAP = {
@@ -100,8 +101,12 @@ _DIGIT_WORD_MAP = {
     "seven": "7",
     "tám": "8",
     "tam": "8",
+    "taam": "8",
     "eight": "8",
     "chín": "9",
+    "chiến": "9",
+    "chien": "9",
+    "chiên": "9",
     "chin": "9",
     "nine": "9",
 }
@@ -723,6 +728,7 @@ def _transcribe_digits(wav_path: str, challenge_code: str) -> tuple[bool | None,
         segments, _ = model.transcribe(
             wav_path,
             beam_size=1,
+            language="vi",
             vad_filter=True,
             condition_on_previous_text=False,
             vad_parameters={
@@ -747,11 +753,12 @@ def _transcribe_digits(wav_path: str, challenge_code: str) -> tuple[bool | None,
             diag["asr_status"] = "no_digits_detected"
             return (
                 None,
-                "Không nhận diện được chữ số rõ ràng trong giọng đọc. Vui lòng đọc chậm từng số.",
+                f"Không nhận diện được chữ số rõ ràng trong giọng đọc. Whisper nghe: {raw_text[:80]}",
                 diag,
             )
-        lcs = _lcs_len(challenge_code, heard_digits)
-        matched = lcs >= max(2, len(challenge_code) - 1)
+        # Require the complete digit sequence. LCS-only matching caused short
+        # transcripts such as "000" to be accepted for a four-digit challenge.
+        matched = heard_digits == challenge_code
         diag["asr_status"] = "matched" if matched else "mismatch"
         return matched, "Khớp dãy số đọc." if matched else "Dãy số đọc chưa khớp.", diag
     except Exception:
@@ -1280,8 +1287,10 @@ class DefendEngine:
                         compare_mode="adjacent",
                     )
                     identity_min_sim = min_sim
-                    if min_sim < _TH_IDENTITY_COS_MIN:
+                    if min_sim < _TH_IDENTITY_FAIL:
                         layer_results["identity"] = LayerResult("fail", "Phát hiện khuôn mặt thay đổi trong quá trình quay.")
+                    elif min_sim < _TH_IDENTITY_COS_MIN:
+                        layer_results["identity"] = LayerResult("inconclusive", "Đồng nhất danh tính cần kiểm tra thêm.")
                     else:
                         layer_results["identity"] = LayerResult("pass", "Cùng một người xuyên suốt video.")
             except ValueError as exc:

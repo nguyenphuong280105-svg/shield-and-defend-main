@@ -109,6 +109,7 @@ def test_defend_challenge_one_time_use():
 def test_speech_digit_extraction_vietnamese_and_english():
     assert _extract_digits_from_text("tám bốn chín hai") == "8492"
     assert _extract_digits_from_text("one two 3 four") == "1234"
+    assert _extract_digits_from_text("chiến chiến không năm") == "9905"
     assert _lcs_len("8492", "8492") == 4
 
 
@@ -343,6 +344,29 @@ def test_lip_sync_wrong_digits_still_fails(monkeypatch):
     assert "chưa khớp" in (msg or "").lower()
 
 
+def test_lip_sync_short_digit_transcript_must_not_match(monkeypatch):
+    """A short transcript must not match a longer challenge via LCS."""
+    from app import defend_engine as de
+
+    class _Seg:
+        text = "không không không"
+
+    class _ShortDigitsWhisper:
+        def transcribe(self, *args, **kwargs):
+            return iter([_Seg()]), None
+
+    monkeypatch.setattr(de, "_get_whisper_model", lambda: _ShortDigitsWhisper())
+    sr = 16000
+    audio = np.full(sr, 0.05, dtype=np.float32)
+    mar = np.full(25, 0.25, dtype=np.float64)
+    ts = np.linspace(0.0, 1.0, 25)
+    _, match, _, diag = de._analyze_av_sync(
+        mar, ts, audio, sr, "dummy.wav", "0030"
+    )
+    assert match is False
+    assert diag["heard_digits"] == "000"
+
+
 def test_active_window_mar_audio_corr_survives_long_silence():
     """Regression test: 7s silence/head-turn + 3s synced speaking must still yield strong correlation."""
     from app.defend_engine import _compute_mar_audio_corr
@@ -530,6 +554,26 @@ def test_identity_catches_mid_video_person_swap():
         samples, lms, yaws=yaws, compare_mode="adjacent"
     )
     assert min_sim < _TH_IDENTITY_COS_MIN
+
+
+def test_identity_near_threshold_is_inconclusive_not_fake():
+    from app.defend_engine import (
+        _TH_IDENTITY_COS_MIN,
+        _TH_IDENTITY_FAIL,
+        LayerResult,
+        aggregate_ekyc_verdict,
+    )
+
+    min_sim = 0.6746
+    assert _TH_IDENTITY_FAIL < min_sim < _TH_IDENTITY_COS_MIN
+    layers = {
+        "quality": LayerResult("pass", "Chất lượng đạt."),
+        "identity": LayerResult("inconclusive", "Đồng nhất danh tính cần kiểm tra thêm."),
+        "rppg": LayerResult("inconclusive", "Tín hiệu sinh học chưa đủ rõ."),
+        "lip_sync": LayerResult("pass", "Khẩu hình và giọng đọc phù hợp."),
+    }
+    verdict, _ = aggregate_ekyc_verdict(layers)
+    assert verdict == "INCONCLUSIVE"
 
 
 def test_antispoof_multiscale_distinguishes_real_from_corroborated_replay():
