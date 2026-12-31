@@ -31,8 +31,8 @@ flutter doctor
 
 ```bash
 # 1. Clone repo
-git clone https://github.com/Thyen2309/shield-and-defend.git
-cd shield-and-defend
+git clone https://github.com/nguyenphuong280105-svg/shield-and-defend-main.git
+cd shield-and-defend-main/shield-and-defend-main
 
 # 2. Tải các package phụ thuộc
 flutter pub get
