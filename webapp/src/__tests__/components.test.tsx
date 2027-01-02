@@ -64,8 +64,16 @@ describe("Defend & Shield Web UI", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Shield" })[0]);
     expect(screen.getByText("Shield · Bảo vệ ảnh")).toBeInTheDocument();
 
+    // The method selector exposes baseline and EoT/ensemble methods.
+    expect(
+      screen.getByRole("radio", { name: "PGD + EoT" })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("radio", { name: /PGD \+ EoT \+ Ensemble/i })
+    ).toBeInTheDocument();
+
     // Switch FGSM -> PGD
-    fireEvent.click(screen.getByRole("radio", { name: /PGD/i }));
+    fireEvent.click(screen.getByRole("radio", { name: "PGD" }));
     expect(
       screen.getByRole("button", { name: /Kích hoạt Shield \(PGD\)/i })
     ).toBeInTheDocument();

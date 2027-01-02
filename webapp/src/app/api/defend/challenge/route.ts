@@ -12,8 +12,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const queryUrl = request.nextUrl.searchParams.get("backendUrl")?.trim();
-  const resolved = queryUrl || process.env.FASTAPI_BASE_URL?.trim();
+  const resolved = process.env.FASTAPI_BASE_URL?.trim();
 
   if (!resolved) {
     return NextResponse.json(

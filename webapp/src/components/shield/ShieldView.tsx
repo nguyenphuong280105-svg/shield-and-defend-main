@@ -27,9 +27,25 @@ import { HashIdCard, StatusBadge } from "@/components/ui/Primitives";
 
 const EPSILON_PRESETS = [
   { label: "Thấp", value: 0.01 },
-  { label: "Trung bình", value: 0.03 },
+  { label: "Nhẹ", value: 0.02 },
+  { label: "Cân bằng", value: 0.03 },
   { label: "Cao", value: 0.05 },
 ] as const;
+
+const METHOD_OPTIONS: Array<{
+  value: ShieldMethod;
+  label: string;
+  description: string;
+}> = [
+  { value: "FGSM", label: "FGSM", description: "Baseline 1 bước gradient" },
+  { value: "PGD", label: "PGD", description: "Baseline 10 bước lặp" },
+  { value: "PGD_EOT", label: "PGD + EoT", description: "Trung bình gradient qua biến đổi" },
+  {
+    value: "PGD_EOT_ENSEMBLE",
+    label: "PGD + EoT + Ensemble",
+    description: "Hai checkpoint FaceNet có sẵn",
+  },
+];
 
 interface BatchItem {
   id: string;
@@ -165,9 +181,6 @@ export function ShieldView() {
         formData.append("epsilon", epsilon.toFixed(2));
         formData.append("method", method);
         formData.append("mockMode", String(config.mockMode));
-        if (!config.mockMode) {
-          formData.append("backendUrl", config.baseUrl);
-        }
 
         const response = await fetch("/api/shield/protect", {
           method: "POST",
@@ -293,6 +306,66 @@ export function ShieldView() {
     }
   };
 
+  const handleDownloadCsv = () => {
+    const completed = queue.filter((item) => item.status === "done" && item.result);
+    if (completed.length === 0) return;
+
+    const headers = [
+      "originalName",
+      "method",
+      "epsilon",
+      "psnr",
+      "ssim",
+      "evasionScore",
+      "jpegEvasionScore",
+      "resizeEvasionScore",
+      "similarityBefore",
+      "similarityAfterJpeg",
+      "similarityAfterResize",
+      "hashId",
+      "isSimulated",
+      "createdAt",
+    ];
+    const escapeCsv = (value: unknown) => {
+      const text = value == null ? "" : String(value);
+      return `"${text.replaceAll('"', '""')}"`;
+    };
+    const rows = completed.map((item) => {
+      const result = item.result!;
+      return [
+        item.name,
+        result.method ?? method,
+        result.epsilon,
+        result.psnr,
+        result.ssim,
+        result.evasionScore,
+        result.jpegEvasionScore,
+        result.resizeEvasionScore,
+        result.similarityBefore,
+        result.similarityAfterJpeg,
+        result.similarityAfterResize,
+        result.hashId,
+        result.isSimulated,
+        result.createdAt,
+      ]
+        .map(escapeCsv)
+        .join(",");
+    });
+    const csv = [headers.join(","), ...rows].join("\n");
+    const blob = new Blob(["\uFEFF", csv], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `defend_shield_results_${Date.now()}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showToast("Đã tải CSV kết quả Shield.", "success");
+  };
+
   const activeItem =
     queue.find((q) => q.id === activeId) ?? queue[0] ?? null;
   const activeResult = activeItem?.result ?? null;
@@ -333,23 +406,33 @@ export function ShieldView() {
               Shield · Bảo vệ ảnh
             </h1>
             <p className="text-[12.5px] text-[var(--text-secondary)]">
-              Xử lý 1 hoặc nhiều ảnh (FGSM / PGD), phóng to, bản đồ nhiễu &amp; tải ZIP
+              Xử lý hàng loạt; FGSM, PGD, PGD+EoT, ensemble; heatmap &amp; CSV
             </p>
           </div>
         </div>
 
         {doneCount > 0 && (
-          <button
-            type="button"
-            disabled={zipping}
-            onClick={handleDownloadZip}
-            className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--status-success)] px-4 text-[13.5px] font-semibold text-white hover:opacity-90 disabled:opacity-60"
-          >
-            <FileArchive className="h-4 w-4" aria-hidden="true" />
-            <span>
-              {zipping ? "Đang nén ZIP..." : `Tải gói ZIP (${doneCount} ảnh)`}
-            </span>
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadCsv}
+              className="inline-flex h-10 items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-4 text-[13.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-sunken)]"
+            >
+              <Download className="h-4 w-4" aria-hidden="true" />
+              <span>Tải CSV ({doneCount} ảnh)</span>
+            </button>
+            <button
+              type="button"
+              disabled={zipping}
+              onClick={handleDownloadZip}
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--status-success)] px-4 text-[13.5px] font-semibold text-white hover:opacity-90 disabled:opacity-60"
+            >
+              <FileArchive className="h-4 w-4" aria-hidden="true" />
+              <span>
+                {zipping ? "Đang nén ZIP..." : `Tải gói ZIP (${doneCount} ảnh)`}
+              </span>
+            </button>
+          </div>
         )}
       </div>
 
@@ -517,23 +600,24 @@ export function ShieldView() {
           <StepCard
             number={2}
             title="Thuật toán & Mức nhiễu (ε)"
-            subtitle="Chọn FGSM (1 bước) hoặc PGD (đa bước lặp) để so sánh hiệu quả."
+            subtitle="Chọn baseline FGSM/PGD hoặc PGD+EoT; ensemble dùng hai checkpoint InceptionResnetV1 có sẵn."
           >
             <div className="space-y-3.5">
               <div
-                className="grid grid-cols-2 gap-2"
+                className="grid grid-cols-1 gap-2 sm:grid-cols-2"
                 role="radiogroup"
                 aria-label="Thuật toán tạo nhiễu"
               >
-                {(["FGSM", "PGD"] as const).map((m) => {
-                  const active = method === m;
+                {METHOD_OPTIONS.map((option) => {
+                  const active = method === option.value;
                   return (
                     <button
-                      key={m}
+                      key={option.value}
                       type="button"
                       role="radio"
+                      aria-label={option.label}
                       aria-checked={active}
-                      onClick={() => setMethod(m)}
+                      onClick={() => setMethod(option.value)}
                       className={`rounded-xl border px-3 py-2.5 text-left transition-colors ${
                         active
                           ? "border-[var(--primary-accent)] bg-[var(--primary-accent)]/12"
@@ -547,12 +631,10 @@ export function ShieldView() {
                             : "text-[var(--text-primary)]"
                         }`}
                       >
-                        {m}
+                        {option.label}
                       </div>
                       <div className="text-[11.5px] text-[var(--text-secondary)]">
-                        {m === "FGSM"
-                          ? "Nhanh (1 bước gradient)"
-                          : "Mạnh (PGD 10 bước)"}
+                        {option.description}
                       </div>
                     </button>
                   );
@@ -585,7 +667,7 @@ export function ShieldView() {
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {EPSILON_PRESETS.map((preset) => {
                   const selected = Math.abs(epsilon - preset.value) < 0.001;
                   return (

@@ -31,7 +31,7 @@ class ShieldOutput:
     ssim: float
     hash_id: str
     epsilon: float
-    method: Literal["FGSM", "PGD"]
+    method: Literal["FGSM", "PGD", "PGD_EOT", "PGD_EOT_ENSEMBLE"]
     surrogate_model: str
     transfer_model: str
     face_detected: bool
@@ -188,6 +188,47 @@ class ShieldEngine:
         return (aligned - 0.5) * 2.0
 
     @staticmethod
+    def _eot_aligned_view(
+        aligned_normalized: torch.Tensor,
+        rng: torch.Generator,
+        sample_index: int,
+    ) -> torch.Tensor:
+        """Apply a differentiable approximation of resize + blur + JPEG."""
+        x = (aligned_normalized + 1.0) * 0.5
+
+        scale = float(
+            0.75
+            + 0.25 * torch.rand((), generator=rng, device=x.device).item()
+        )
+        size = max(16, int(round(160 * scale)))
+        resized_down = F.interpolate(
+            x, size=(size, size), mode="bilinear", align_corners=False
+        )
+        x = F.interpolate(
+            resized_down, size=(160, 160), mode="bilinear", align_corners=False
+        )
+
+        blur_strength = float(
+            torch.rand((), generator=rng, device=x.device).item()
+        )
+        if blur_strength > 0.35:
+            kernel = torch.tensor(
+                [[[[1.0, 2.0, 1.0], [2.0, 4.0, 2.0], [1.0, 2.0, 1.0]]]]
+                * 3,
+                dtype=x.dtype,
+                device=x.device,
+            )
+            kernel = kernel / 16.0
+            kernel = kernel.reshape(3, 1, 3, 3)
+            x = F.conv2d(x, kernel, padding=1, groups=3)
+
+        # 8-bit quantization proxy with straight-through gradient.
+        quantized = torch.round(x * 255.0) / 255.0
+        x = x + (quantized - x).detach()
+        x = torch.clamp(x, 0.0, 1.0)
+        return x * 2.0 - 1.0
+
+    @staticmethod
     def _build_feather_mask(
         height: int, width: int, device: torch.device
     ) -> torch.Tensor:
@@ -205,7 +246,8 @@ class ShieldEngine:
         self,
         image_bytes: bytes,
         epsilon: float,
-        method: Literal["FGSM", "PGD"] = "FGSM",
+        method: Literal["FGSM", "PGD", "PGD_EOT", "PGD_EOT_ENSEMBLE"] = "FGSM",
+        seed: int = 2026,
     ) -> ShieldOutput:
         t0 = time.perf_counter()
         self._ensure_models()
@@ -237,7 +279,7 @@ class ShieldEngine:
             loss.backward()
             grad = roi_adv.grad.detach()
             delta = epsilon * grad.sign()
-        else:
+        elif method == "PGD":
             # PGD-10 (L-infinity) on aligned face ROI
             steps = 10
             alpha = epsilon / 4.0
@@ -251,6 +293,55 @@ class ShieldEngine:
                 loss.backward()
                 grad = roi_adv.grad.detach()
                 roi_adv = roi_adv.detach() + alpha * grad.sign()
+                delta = torch.clamp(roi_adv - roi_orig, -epsilon, epsilon)
+                roi_adv = torch.clamp(roi_orig + delta, 0.0, 1.0).detach()
+            delta = roi_adv - roi_orig
+        else:
+            # PGD + EoT: average gradients across resize, blur, and quantization views.
+            # PGD_EOT_ENSEMBLE averages VGGFace2 and CASIA checkpoints.
+            steps = 10
+            alpha = epsilon / 4.0
+            init_generator = torch.Generator(device=self._device)
+            init_generator.manual_seed(seed)
+            init_delta = torch.empty(
+                roi_orig.shape, dtype=roi_orig.dtype, device=roi_orig.device
+            ).uniform_(-epsilon, epsilon, generator=init_generator)
+            roi_adv = torch.clamp(roi_orig + init_delta, 0.0, 1.0).detach()
+            eot_models = (
+                ((self._surrogate, emb_surr_orig),)
+                if method == "PGD_EOT"
+                else (
+                    (self._surrogate, emb_surr_orig),
+                    (self._transfer, emb_trans_orig),
+                )
+            )
+
+            for step in range(steps):
+                avg_grad = torch.zeros_like(roi_adv)
+                rng = torch.Generator(device=self._device)
+                rng.manual_seed(seed + 1009 * (step + 1))
+
+                for model, original_emb in eot_models:
+                    model_grad = torch.zeros_like(roi_adv)
+                    for sample_index in range(4):
+                        roi_adv.requires_grad_(True)
+                        aligned = self._align_roi_to_160(roi_adv, angle_rad)
+                        transformed = self._eot_aligned_view(
+                            aligned, rng, sample_index
+                        )
+                        emb_adv = F.normalize(model(transformed), dim=1)
+                        loss = 1.0 - F.cosine_similarity(
+                            emb_adv, original_emb
+                        ).mean()
+                        grad = torch.autograd.grad(loss, roi_adv)[0].detach()
+                        model_grad = model_grad + grad
+                    avg_grad = avg_grad + model_grad / 4.0
+
+                avg_grad = avg_grad / len(eot_models)
+                avg_grad = avg_grad / (
+                    torch.norm(avg_grad, p=float("inf")) + 1e-12
+                )
+                roi_adv = roi_adv.detach() + alpha * avg_grad.sign()
                 delta = torch.clamp(roi_adv - roi_orig, -epsilon, epsilon)
                 roi_adv = torch.clamp(roi_orig + delta, 0.0, 1.0).detach()
             delta = roi_adv - roi_orig
@@ -331,8 +422,9 @@ class ShieldEngine:
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
 
         note = (
-            f"Căn chỉnh khuôn mặt MTCNN ({orig_w}×{orig_h}), tạo nhiễu {method} trên "
-            f"InceptionResnetV1 (VGGFace2) và đo chéo trên InceptionResnetV1 (CASIA-WebFace): "
+            f"Căn chỉnh khuôn mặt MTCNN ({orig_w}×{orig_h}), tạo nhiễu {method} "
+            f"trên mô hình face-surrogate PyTorch có sẵn và đo chéo trên "
+            f"InceptionResnetV1 (CASIA-WebFace): "
             f"giống gốc {cos_before:.3f}, sau JPEG Q=85: {cos_after_jpeg:.3f}, "
             f"sau thu nhỏ 50%: {cos_after_resize:.3f}."
         )

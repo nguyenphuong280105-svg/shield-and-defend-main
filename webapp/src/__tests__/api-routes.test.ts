@@ -2,7 +2,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { PNG } from "pngjs";
 import {
@@ -14,6 +14,7 @@ import { GET as auditVerifyGet } from "@/app/api/audit/verify/route";
 import { POST as healthPost } from "@/app/api/health/route";
 import { POST as shieldPost } from "@/app/api/shield/protect/route";
 import { POST as defendPost } from "@/app/api/defend/verify/route";
+import { GET as challengeGet } from "@/app/api/defend/challenge/route";
 import { POST as registerPost } from "@/app/api/auth/register/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { POST as changePwPost } from "@/app/api/auth/change-password/route";
@@ -120,9 +121,77 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     expect(simJson.hashId).toMatch(/^0x/);
   });
 
+  it("ignores client backendUrl and disables mock mode in production", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("FASTAPI_BASE_URL", "");
+
+    const shieldForm = new FormData();
+    shieldForm.append("epsilon", "0.03");
+    shieldForm.append("method", "PGD");
+    shieldForm.append("mockMode", "true");
+    shieldForm.append("backendUrl", "http://attacker.invalid");
+    shieldForm.append("image", createTestPngFile());
+    const shieldRes = await shieldPost(
+      new NextRequest("http://localhost/api/shield/protect", {
+        method: "POST",
+        body: shieldForm,
+      })
+    );
+    expect(shieldRes.status).toBe(503);
+
+    const defendForm = new FormData();
+    defendForm.append("challenge_code", "8492");
+    defendForm.append("challenge_id", "challenge-prod-test");
+    defendForm.append("device_info", "Chrome");
+    defendForm.append("consent_given", "true");
+    defendForm.append("mockMode", "true");
+    defendForm.append("backendUrl", "http://attacker.invalid");
+    defendForm.append(
+      "video",
+      new File(
+        [new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81])],
+        "ekyc.webm",
+        { type: "video/webm" }
+      )
+    );
+    const defendRes = await defendPost(
+      new NextRequest("http://localhost/api/defend/verify", {
+        method: "POST",
+        body: defendForm,
+      })
+    );
+    expect(defendRes.status).toBe(503);
+
+    vi.unstubAllEnvs();
+  });
+
+  it("requires a challenge_id and ignores challenge backendUrl", async () => {
+    vi.stubEnv("FASTAPI_BASE_URL", "");
+    const missingIdForm = new FormData();
+    missingIdForm.append("challenge_code", "8492");
+    missingIdForm.append("device_info", "Chrome");
+    missingIdForm.append("consent_given", "true");
+    const missingIdRes = await defendPost(
+      new NextRequest("http://localhost/api/defend/verify", {
+        method: "POST",
+        body: missingIdForm,
+      })
+    );
+    expect(missingIdRes.status).toBe(400);
+
+    const challengeRes = await challengeGet(
+      new NextRequest(
+        "http://localhost/api/defend/challenge?backendUrl=http://attacker.invalid"
+      )
+    );
+    expect(challengeRes.status).toBe(503);
+    vi.unstubAllEnvs();
+  });
+
   it("POST /api/defend/verify requires consent and never returns fake PASS when backend fails", async () => {
     const noConsentForm = new FormData();
     noConsentForm.append("challenge_code", "8492");
+    noConsentForm.append("challenge_id", "challenge-no-consent");
     noConsentForm.append("device_info", "Chrome");
     noConsentForm.append("consent_given", "false");
     const noConsentReq = new NextRequest("http://localhost/api/defend/verify", {
@@ -135,6 +204,7 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     // Simulation mode returns INCONCLUSIVE, never PASS
     const simForm = new FormData();
     simForm.append("challenge_code", "8492");
+    simForm.append("challenge_id", "challenge-sim");
     simForm.append("device_info", "Chrome");
     simForm.append("consent_given", "true");
     simForm.append("mockMode", "true");
@@ -156,6 +226,7 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     // Fake video magic bytes rejected with 415
     const badVideoForm = new FormData();
     badVideoForm.append("challenge_code", "8492");
+    badVideoForm.append("challenge_id", "challenge-bad-video");
     badVideoForm.append("device_info", "Chrome");
     badVideoForm.append("consent_given", "true");
     badVideoForm.append("mockMode", "false");
@@ -176,6 +247,7 @@ describe("API Route Handlers (Stage 1 Honesty & Security)", () => {
     // Real mode without backend returns 503 UNVERIFIED
     const realForm = new FormData();
     realForm.append("challenge_code", "8492");
+    realForm.append("challenge_id", "challenge-real");
     realForm.append("device_info", "Chrome");
     realForm.append("consent_given", "true");
     realForm.append("mockMode", "false");

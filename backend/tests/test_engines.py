@@ -6,6 +6,7 @@ from pathlib import Path
 import cv2
 import httpx
 import numpy as np
+import torch
 from PIL import Image
 
 from app.defend_engine import (
@@ -71,6 +72,16 @@ def test_rppg_rejects_flat_spoof_signal():
     assert score < 0.6
 
 
+def test_defend_verify_requires_challenge_id():
+    res = _request(
+        "POST",
+        "/api/defend/verify",
+        data={"challenge_code": "1234", "device_info": "pytest"},
+        files={"video": ("test.webm", b"\x1a\x45\xdf\xa3dummy", "video/webm")},
+    )
+    assert res.status_code == 422
+
+
 def test_defend_challenge_one_time_use():
     c_res = _request("GET", "/api/defend/challenge")
     assert c_res.status_code == 200
@@ -111,6 +122,50 @@ def test_speech_digit_extraction_vietnamese_and_english():
     assert _extract_digits_from_text("one two 3 four") == "1234"
     assert _extract_digits_from_text("chiến chiến không năm") == "9905"
     assert _lcs_len("8492", "8492") == 4
+
+
+def test_pgd_eot_differentiable_view_is_deterministic_and_valid():
+    from app.shield_engine import ShieldEngine
+
+    aligned = torch.rand((1, 3, 160, 160), dtype=torch.float32) * 2.0 - 1.0
+    rng_a = torch.Generator(device="cpu")
+    rng_a.manual_seed(2026)
+    rng_b = torch.Generator(device="cpu")
+    rng_b.manual_seed(2026)
+
+    view_a = ShieldEngine._eot_aligned_view(aligned, rng_a, sample_index=0)
+    view_b = ShieldEngine._eot_aligned_view(aligned, rng_b, sample_index=0)
+
+    assert view_a.shape == (1, 3, 160, 160)
+    assert torch.isfinite(view_a).all()
+    assert torch.all((view_a >= -1.0) & (view_a <= 1.0))
+    assert torch.allclose(view_a, view_b, atol=1e-7)
+
+
+def test_pgd_eot_ensemble_protects_fixture_with_fixed_seed():
+    from app.shield_engine import shield_engine
+
+    image_bytes = FIXTURE_PORTRAIT.read_bytes()
+    single_output = shield_engine.protect(
+        image_bytes=image_bytes,
+        epsilon=0.01,
+        method="PGD_EOT",
+        seed=2026,
+    )
+    output = shield_engine.protect(
+        image_bytes=image_bytes,
+        epsilon=0.01,
+        method="PGD_EOT_ENSEMBLE",
+        seed=2026,
+    )
+
+    assert single_output.method == "PGD_EOT"
+    assert single_output.protected_png_bytes.startswith(b"\x89PNG")
+    assert output.face_detected is True
+    assert output.method == "PGD_EOT_ENSEMBLE"
+    assert output.protected_png_bytes.startswith(b"\x89PNG")
+    assert 0.0 <= output.psnr <= 100.0
+    assert 0.0 <= output.ssim <= 1.0
 
 
 def test_ekyc_quality_and_challenge_helpers():
@@ -200,10 +255,15 @@ def test_head_turn_direction_is_strictly_enforced():
 
 
 def test_ekyc_response_hides_numeric_thresholds():
+    challenge = _request("GET", "/api/defend/challenge").json()
     res = _request(
         "POST",
         "/api/defend/verify",
-        data={"challenge_code": "1234", "device_info": "pytest"},
+        data={
+            "challenge_code": challenge["challenge_code"],
+            "challenge_id": challenge["challenge_id"],
+            "device_info": "pytest",
+        },
         files={"video": ("bad.webm", b"\x1a\x45\xdf\xa3dummy", "video/webm")},
     )
     assert res.status_code == 200
@@ -218,7 +278,11 @@ def test_defend_rejects_invalid_challenge_code():
     res = _request(
         "POST",
         "/api/defend/verify",
-        data={"challenge_code": "abc", "device_info": "pytest"},
+        data={
+            "challenge_code": "abc",
+            "challenge_id": "missing-or-invalid",
+            "device_info": "pytest",
+        },
         files={"video": ("test.webm", b"dummy", "video/webm")},
     )
     assert res.status_code == 400

@@ -1,0 +1,14 @@
+{
+  "seed": 2026,
+  "lfw_images": 20,
+  "lfw_data_home": "backend/data",
+  "output_dir": "backend/benchmarks",
+  "far": 0.001,
+  "epsilons": [0.01, 0.02, 0.03, 0.05],
+  "methods": ["FGSM", "PGD", "PGD_EOT", "PGD_EOT_ENSEMBLE"],
+  "transform_names": ["original", "jpeg85", "resize50", "blur", "crop"],
+  "jpeg_quality": 85,
+  "resize_scale": 0.5,
+  "blur_radius": 1.5,
+  "crop_fraction": 0.90
+}

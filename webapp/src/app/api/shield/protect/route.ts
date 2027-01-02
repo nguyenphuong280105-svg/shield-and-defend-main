@@ -52,7 +52,6 @@ export async function POST(request: NextRequest) {
     epsilon: formData.get("epsilon"),
     method: formData.get("method")?.toString() || "FGSM",
     mockMode: formData.get("mockMode") === "true",
-    backendUrl: formData.get("backendUrl")?.toString() || undefined,
   });
 
   if (!parsedMeta.success) {
@@ -82,11 +81,12 @@ export async function POST(request: NextRequest) {
   );
   const ownerId = sessionUser?.id ?? null;
 
-  const { epsilon, method, mockMode, backendUrl } = parsedMeta.data;
-  const resolvedBackend =
-    backendUrl?.trim() || process.env.FASTAPI_BASE_URL?.trim();
+  const { epsilon, method, mockMode } = parsedMeta.data;
+  const effectiveMockMode =
+    process.env.NODE_ENV !== "production" && mockMode;
+  const resolvedBackend = process.env.FASTAPI_BASE_URL?.trim();
 
-  if (!mockMode) {
+  if (!effectiveMockMode) {
     if (!resolvedBackend) {
       return NextResponse.json(
         {
@@ -173,7 +173,10 @@ export async function POST(request: NextRequest) {
         hashId: String(payload.hash_id ?? ""),
         epsilon: Number(payload.epsilon ?? epsilon),
         method:
-          payload.method === "PGD" || payload.method === "FGSM"
+          payload.method === "PGD_EOT_ENSEMBLE" ||
+          payload.method === "PGD_EOT" ||
+          payload.method === "PGD" ||
+          payload.method === "FGSM"
             ? payload.method
             : method,
         surrogateModel:

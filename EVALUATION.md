@@ -270,6 +270,136 @@
 ### 9.3. Cảnh báo trung thực về cỡ mẫu
 > **CHƯA ĐỦ DỮ LIỆU ĐỂ ĐẶT NGƯỠNG CHUẨN**: Hiện chỉ có **`n = 4` phiên thật** có log đa tỷ lệ và **`0` phiên tấn công thật** (ảnh in / màn hình / phát lại vật lý). Các ngưỡng phụ (`_TH_ANTISPOOF_AUX_LOW = 0.45`, `_TH_ANTISPOOF_GLARE_SUSPECT = 0.010`, `_TH_ANTISPOOF_BEZEL_SUSPECT = 6.0`) chỉ là **ngưỡng tạm thời** để tránh phạt oan người thật mà vẫn giữ khả năng bắt tín hiệu sọc/lóa/viền đã thử nghiệm; **không được coi là ngưỡng hiệu chuẩn cuối cùng**.
 
+---
+
+## 10. Giai đoạn 2 — PGD + EoT và ensemble surrogate (01/01/2027)
+
+### 10.1. Trạng thái triển khai
+
+| Thành phần | Trạng thái | Ghi chú |
+|---|---|---|
+| FGSM baseline | **Giữ nguyên** | Không thay đổi vòng tạo nhiễu FGSM hiện có. |
+| PGD-10 baseline | **Giữ nguyên** | Không thay đổi 10 bước PGD hiện có. |
+| PGD + EoT | **Đã thêm** | Mỗi bước lấy trung bình gradient qua 4 biến đổi khả vi: thu nhỏ rồi phóng lại, làm mờ Gaussian 3×3, và xấp xỉ JPEG bằng quantization 8-bit straight-through. Seed mặc định: `2026`. |
+| Ensemble checkpoint | **Đã thêm ở mức hai checkpoint có sẵn** | Trung bình gradient từ `InceptionResnetV1 (VGGFace2)` và `InceptionResnetV1 (CASIA-WebFace)`. |
+| Ensemble hai kiến trúc khác nhau | **Chưa đạt** | Hai checkpoint trên cùng kiến trúc `InceptionResnetV1`; repo chưa có trọng số PyTorch thứ hai khác kiến trúc đã được rà kiểm tra license. |
+| SFace / AuraFace-v1 trong tạo nhiễu | **Không dùng** | Chỉ dùng làm mô hình kiểm tra/benchmark ONNX; không tham gia gradient tạo nhiễu. |
+
+### 10.2. Trọng số có sẵn và giấy phép
+
+- **facenet-pytorch**: mã MIT.
+- **InceptionResnetV1 VGGFace2**: trọng số tải từ nguồn facenet-pytorch; dữ liệu huấn luyện VGGFace2 thuộc phạm vi nghiên cứu phi thương mại.
+- **InceptionResnetV1 CASIA-WebFace**: trọng số tải từ nguồn facenet-pytorch; dữ liệu huấn luyện CASIA-WebFace thuộc phạm vi nghiên cứu phi thương mại.
+- **SFace**: Apache 2.0, chỉ dùng `backend/models/face_recognition_sface_2021dec.onnx` để kiểm tra đồng nhất.
+- **CommunityForensics ViT**: MIT, chỉ là mô hình kiểm tra Deepfake khi bật; không tham gia tạo nhiễu Shield.
+
+### 10.3. Lệnh kiểm tra Giai đoạn 2
+
+```powershell
+$env:PYTHONPATH="backend"
+python -m pytest backend\tests\test_engines.py -k "pgd_eot" -q
+python -m pytest backend\tests\test_engines.py -q
+npm --prefix webapp run typecheck
+npm --prefix webapp test
+```
+
+### 10.4. Số liệu
+Các số liệu PGD+EoT trên tập LFW và độ lệch chuẩn được đo trong Giai đoạn 3 dưới đây.
+
+---
+
+## 11. Giai đoạn 3 — benchmark trial cố định seed (01/01/2027)
+
+### 11.1. Cấu hình trial
+
+| Tham số | Giá trị |
+|---|---|
+| Seed | `2026` |
+| Tập dữ liệu | LFW, 20 ảnh |
+| Target FAR | `0.001` |
+| Epsilon | `0.01`, `0.03` |
+| Phương pháp | FGSM, PGD, PGD_EOT, PGD_EOT_ENSEMBLE |
+| Biến đổi | ảnh gốc, JPEG85, resize50, blur, crop |
+| CSV | `backend/benchmarks/trial/shield_benchmark.csv` |
+| Markdown | `backend/benchmarks/trial/shield_benchmark.md` |
+| Biểu đồ | `backend/benchmarks/trial/shield_benchmark.png` |
+| Cấu hình | `backend/shield_benchmark_trial.json` |
+
+Lệnh tái lập:
+
+```powershell
+python -m pip install -r backend/requirements.txt
+python backend/scripts/run_shield_benchmark.py --config backend/shield_benchmark_trial.json
+```
+
+### 11.2. PSNR, SSIM và LPIPS trial
+
+| Phương pháp | epsilon | PSNR TB | PSNR std | SSIM TB | SSIM std | LPIPS TB | LPIPS std |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| FGSM | 0.01 | 42.78 dB | 0.0061 | 0.9878 | 0.0026 | 0.0120 | 0.0066 |
+| FGSM | 0.03 | 34.06 dB | 0.0136 | 0.9249 | 0.0145 | 0.1103 | 0.0505 |
+| PGD | 0.01 | 44.13 dB | 0.2885 | 0.9914 | 0.0015 | 0.0084 | 0.0037 |
+| PGD | 0.03 | 36.63 dB | 0.3985 | 0.9562 | 0.0059 | 0.0612 | 0.0251 |
+| PGD_EOT | 0.01 | 43.85 dB | 0.2152 | 0.9911 | 0.0015 | 0.0072 | 0.0034 |
+| PGD_EOT | 0.03 | 36.31 dB | 0.4221 | 0.9547 | 0.0061 | 0.0527 | 0.0236 |
+| PGD_EOT_ENSEMBLE | 0.01 | 43.70 dB | 0.1635 | 0.9907 | 0.0018 | 0.0088 | 0.0047 |
+| PGD_EOT_ENSEMBLE | 0.03 | 36.01 dB | 0.4352 | 0.9515 | 0.0061 | 0.0654 | 0.0245 |
+
+LPIPS được tính bằng AlexNet LPIPS `v0.1`; các điểm không tính được được ghi `chưa đo`, không thay bằng giá trị 0.
+
+### 11.3. Tỷ lệ đánh lừa và cosine
+
+Ngưỡng FAR được tính trên 20 ảnh LFW trial:
+
+| Mô hình | Ngưỡng | Measured FAR | Measured FRR | Positive pairs | Negative pairs |
+|---|---:|---:|---:|---:|---:|
+| Facenet VGGFace2 | 0.593 | 0.000 | 0.000 | 8 | 78 |
+| Facenet CASIA | 0.528 | 0.000 | 0.000 | 8 | 78 |
+| SFace | 0.429 | 0.000 | 0.375 | 8 | 78 |
+
+Nghiêm trọng: cỡ mẫu `n=20`, `8` cặp positive và `78` cặp negative là quá nhỏ để coi ngưỡng FAR là hiệu chuẩn chuẩn. Các con số chỉ mô tả trial tái lập, không đại diện cho 500 ảnh hoặc dữ liệu người thật.
+
+Kết quả cos/EoT trial đã xuất trong bảng Markdown. Ví dụ tại epsilon `0.03`:
+
+| Phương pháp | VGGFace2 cosine TB | CASIA cosine TB | SFace cosine TB |
+|---|---:|---:|---:|
+| FGSM | 0.7648 | 0.8164 | 0.8269 |
+| PGD | 0.4201 | 0.7533 | 0.7965 |
+| PGD_EOT | 0.3212 | 0.7085 | 0.7950 |
+| PGD_EOT_ENSEMBLE | 0.3755 | 0.2818 | 0.7549 |
+
+Các giá trị này **không chứng minh** rằng phương pháp hoạt động trên mọi mô hình hoặc mọi biến đổi. Nhiều mẫu thiếu khuôn mặt phát hiện sau blur/crop và được ghi `chưa đo`; trial CSV chứa `126` cosine `chưa đo` và `72` lỗi tạo/protect trong lần chạy ghi nhận.
+
+### 11.4. Thời gian
+
+- Thời gian xử lý trung bình từng protected/protection configuration trong trial: `554139.0 ms` mỗi cấu hình ghi nhận.
+- Thời gian này chạy trên CPU; không đại diện cho GPU.
+- GPU chưa xác định trong phiên benchmark.
+
+### 11.5. Cảnh báo phạm vi
+
+- Chưa có tập LFW tối thiểu 500 ảnh.
+- Chưa chạy epsilon `0.02` và `0.05` trong trial CPU đã chọn.
+- Chưa có hai kiến trúc PyTorch khác nhau trong ensemble.
+- Chưa đo AuraFace-v1 trong benchmark này.
+- Chưa tải được/cấu hình thêm dữ liệu Cắt/áp dụng thẳng đúng chuẩn từng mô hình ngoài MTCNN 160; SFace dùng align code hiện có.
+
+---
+
+## 12. Giai đoạn 4 — giao diện Shield
+
+Trang Shield hiện hỗ trợ:
+
+- Chọn FGSM, PGD, PGD+EoT hoặc PGD+EoT+ensemble.
+- Chọn epsilon `0.01`, `0.02`, `0.03`, `0.05`.
+- Xử lý hàng loạt tối đa 12 ảnh.
+- Xem trước ảnh gốc, ảnh bảo vệ và heatmap nhiễu.
+- Tải từng ảnh bảo vệ.
+- Tải gói ZIP kèm `manifest.json`.
+- Tải CSV chứa tên file, phương pháp, epsilon, PSNR, SSIM và các cosine/evasion có dữ liệu.
+
+Giao diện không tự động tuyên bố kết quả benchmark. Giá trị mô hình, PSNR, SSIM hoặc LPIPS chỉ hiển thị khi API trả dữ liệu thực; phần mô phỏng dùng nhãn mô phỏng và có thể để điểm sinh trắc là `chưa đo`.
+
 
 
 

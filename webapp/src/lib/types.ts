@@ -4,7 +4,11 @@ export type VerificationVerdict =
   | "INCONCLUSIVE"
   | "UNVERIFIED";
 
-export type ShieldMethod = "FGSM" | "PGD";
+export type ShieldMethod =
+  | "FGSM"
+  | "PGD"
+  | "PGD_EOT"
+  | "PGD_EOT_ENSEMBLE";
 
 export interface ShieldResult {
   protectedImageUrl: string;

@@ -63,9 +63,10 @@ export const shieldMetaSchema = z.object({
     .finite()
     .min(0.01, "Epsilon tối thiểu là 0.01")
     .max(0.05, "Epsilon tối đa là 0.05"),
-  method: z.enum(["FGSM", "PGD"]).default("FGSM"),
+  method: z
+    .enum(["FGSM", "PGD", "PGD_EOT", "PGD_EOT_ENSEMBLE"])
+    .default("FGSM"),
   mockMode: z.boolean().default(false),
-  backendUrl: z.string().optional(),
 });
 
 export const defendMetaSchema = z.object({
@@ -73,13 +74,16 @@ export const defendMetaSchema = z.object({
     .string()
     .trim()
     .regex(/^\d{4,6}$/, "Mã thử thách phải gồm 4–6 chữ số."),
+  challengeId: z
+    .string()
+    .trim()
+    .min(1, "Thiếu mã phiên thử thách."),
   deviceInfo: z.string().trim().min(1).max(240),
   consentGiven: z.boolean().refine((v) => v === true, {
     message: "Cần đồng ý thu thập khuôn mặt và giọng nói trước khi xác thực.",
   }),
   durationSec: z.coerce.number().min(1).max(60).optional(),
   mockMode: z.boolean().default(false),
-  backendUrl: z.string().optional(),
   isVirtualCamHint: z.boolean().optional(),
 });
 

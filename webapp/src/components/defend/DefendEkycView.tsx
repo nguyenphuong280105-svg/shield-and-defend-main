@@ -404,9 +404,6 @@ export function DefendEkycView({
           "is_virtual_cam_hint",
           String(options.virtualCamDetected)
         );
-        if (!config.mockMode) {
-          formData.append("backendUrl", config.baseUrl);
-        }
         if (recordedBlob && recordedBlob.size > 0) {
           const ext = recordedBlob.type.includes("mp4") ? "mp4" : "webm";
           formData.append(
@@ -534,10 +531,9 @@ export function DefendEkycView({
   const fetchFreshChallenge = useCallback(async (): Promise<string> => {
     let issuedCode = challenge;
     try {
-      const chRes = await fetch(
-        `/api/defend/challenge?backendUrl=${encodeURIComponent(config.baseUrl)}`,
-        { cache: "no-store" }
-      );
+      const chRes = await fetch("/api/defend/challenge", {
+        cache: "no-store",
+      });
       if (chRes.ok) {
         const chData = (await chRes.json()) as {
           challenge_id?: string;

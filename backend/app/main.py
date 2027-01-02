@@ -26,7 +26,7 @@ def health():
 @app.post("/api/shield/protect")
 async def protect_image(
     epsilon: float = Form(0.03),
-    method: Literal["FGSM", "PGD"] = Form("FGSM"),
+    method: Literal["FGSM", "PGD", "PGD_EOT", "PGD_EOT_ENSEMBLE"] = Form("FGSM"),
     image: UploadFile = File(...),
 ):
     if epsilon < 0.01 or epsilon > 0.05:
@@ -85,7 +85,7 @@ def issue_challenge():
 @app.post("/api/defend/verify")
 async def verify_ekyc(
     challenge_code: str = Form(...),
-    challenge_id: str | None = Form(None),
+    challenge_id: str = Form(...),
     device_info: str = Form("Web"),
     is_virtual_cam_hint: bool = Form(False),
     duration_sec: float | None = Form(None),

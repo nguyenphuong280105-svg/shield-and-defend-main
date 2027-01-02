@@ -75,7 +75,6 @@ export async function POST(request: NextRequest) {
     videoFile = videoEntry;
   }
 
-  const challengeId = formData.get("challenge_id")?.toString()?.trim() || "";
   const saveVideoConsent = formData.get("save_video_consent") === "true";
   const devLogAllowed =
     process.env.NODE_ENV !== "production" ||
@@ -86,11 +85,11 @@ export async function POST(request: NextRequest) {
 
   const parsedMeta = defendMetaSchema.safeParse({
     challengeCode: formData.get("challenge_code")?.toString() ?? "",
+    challengeId: formData.get("challenge_id")?.toString() ?? "",
     deviceInfo: formData.get("device_info")?.toString() || "Web Browser",
     consentGiven: formData.get("consent_given") === "true",
     durationSec: formData.get("duration_sec")?.toString() || undefined,
     mockMode: formData.get("mockMode") === "true",
-    backendUrl: formData.get("backendUrl")?.toString() || undefined,
     isVirtualCamHint: formData.get("is_virtual_cam_hint") === "true",
   });
 
@@ -107,10 +106,10 @@ export async function POST(request: NextRequest) {
 
   const {
     challengeCode,
+    challengeId,
     deviceInfo,
     durationSec,
     mockMode,
-    backendUrl,
     isVirtualCamHint,
   } = parsedMeta.data;
 
@@ -137,10 +136,11 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const resolvedBackend =
-    backendUrl?.trim() || process.env.FASTAPI_BASE_URL?.trim();
+  const effectiveMockMode =
+    process.env.NODE_ENV !== "production" && mockMode;
+  const resolvedBackend = process.env.FASTAPI_BASE_URL?.trim();
 
-  if (mockMode) {
+  if (effectiveMockMode) {
     const createdAt = new Date().toISOString();
     const result: VerificationResult = {
       verdict: "INCONCLUSIVE",

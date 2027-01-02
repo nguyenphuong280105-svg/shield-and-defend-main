@@ -20,3 +20,6 @@ webapp/.data/
 backend/models/*.onnx
 backend/.dev_logs/
 backend/**/__pycache__/
+backend/data/
+backend/benchmarks/
+*.py[cod]

@@ -234,7 +234,6 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            baseUrl: targetConfig.baseUrl,
             mockMode: false,
           }),
         });
@@ -270,7 +269,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           savedUrl && savedUrl.trim().length > 0
             ? savedUrl.trim().replace(/\/+$/, "")
             : DEFAULT_CONFIG.baseUrl,
-        mockMode: savedMock !== null ? savedMock === "true" : false,
+        mockMode:
+          process.env.NODE_ENV !== "production" &&
+          (savedMock !== null ? savedMock === "true" : false),
       };
       setConfig(loadedConfig);
       window.localStorage.removeItem("audit_log_v1");
@@ -303,7 +304,11 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
             ? partial.baseUrl.trim().replace(/\/+$/, "")
             : config.baseUrl,
         mockMode:
-          partial.mockMode !== undefined ? partial.mockMode : config.mockMode,
+          process.env.NODE_ENV !== "production"
+            ? partial.mockMode !== undefined
+              ? partial.mockMode
+              : config.mockMode
+            : false,
       };
       setConfig(next);
       try {

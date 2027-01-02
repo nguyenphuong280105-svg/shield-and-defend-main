@@ -6,7 +6,9 @@ const PING_TIMEOUT_MS = 4000;
 
 async function checkTarget(baseUrl: string | undefined, mockMode: boolean) {
   const checkedAt = new Date().toISOString();
-  if (mockMode) {
+  const effectiveMockMode =
+    process.env.NODE_ENV !== "production" && mockMode;
+  if (effectiveMockMode) {
     return NextResponse.json({
       connected: false,
       mockMode: true,
@@ -14,7 +16,7 @@ async function checkTarget(baseUrl: string | undefined, mockMode: boolean) {
     });
   }
 
-  const candidate = baseUrl?.trim() || process.env.FASTAPI_BASE_URL || "";
+  const candidate = process.env.FASTAPI_BASE_URL?.trim() || "";
   const validated = validateBackendUrl(candidate);
   if (!validated.valid || !validated.normalized) {
     return NextResponse.json(
@@ -76,12 +78,9 @@ export async function POST(request: NextRequest) {
     );
   }
   try {
-    const body = (await request.json()) as {
-      baseUrl?: string;
-      mockMode?: boolean;
-    };
+    const body = (await request.json()) as { mockMode?: boolean };
     const mockMode = body.mockMode !== false;
-    return checkTarget(body.baseUrl, mockMode);
+    return checkTarget(undefined, mockMode);
   } catch {
     return NextResponse.json(
       { connected: false, error: "Dữ liệu kiểm tra kết nối không hợp lệ." },
